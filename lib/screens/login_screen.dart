@@ -51,11 +51,14 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _forgotPassword() async {
-    if (_email.text.trim().isEmpty) {
+    final email = _email.text.trim();
+    if (email.isEmpty) {
       _toast('Enter your email first, then tap Forgot Password');
       return;
     }
-    final err = await context.read<AuthProvider>().sendReset(_email.text);
+    // Send the TRIMMED email (a trailing space used to pass the empty
+    // check and then fail at Firebase with a confusing error).
+    final err = await context.read<AuthProvider>().sendReset(email);
     if (err != null) {
       _toast(err);
     } else {

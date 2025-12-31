@@ -30,9 +30,20 @@ class LocalDb {
         if (oldVersion < 2) {
           // v2: per-variant default quantity, per-variant out-of-stock
           // labels and the order customer note.
-          await db.execute("ALTER TABLE products ADD COLUMN variant_qty TEXT DEFAULT '{}'");
-          await db.execute("ALTER TABLE products ADD COLUMN stockout_variants TEXT DEFAULT '[]'");
-          await db.execute("ALTER TABLE orders ADD COLUMN note TEXT DEFAULT ''");
+          // Each ALTER is guarded: a partially-applied migration (crash
+          // mid-upgrade, disk full) must never brick the app with a
+          // duplicate-column error on the next open.
+          final prodCols = await db.rawQuery('PRAGMA table_info(products)');
+          if (!prodCols.any((c) => c['name'] == 'variant_qty')) {
+            await db.execute("ALTER TABLE products ADD COLUMN variant_qty TEXT DEFAULT '{}'");
+          }
+          if (!prodCols.any((c) => c['name'] == 'stockout_variants')) {
+            await db.execute("ALTER TABLE products ADD COLUMN stockout_variants TEXT DEFAULT '[]'");
+          }
+          final ordCols = await db.rawQuery('PRAGMA table_info(orders)');
+          if (!ordCols.any((c) => c['name'] == 'note')) {
+            await db.execute("ALTER TABLE orders ADD COLUMN note TEXT DEFAULT ''");
+          }
         }
       },
       onCreate: (db, v) async {
@@ -284,12 +295,41 @@ class LocalDb {
     return out;
   }
 
+  /// Rows still waiting to be pushed to Firestore. Shown by the sync
+  /// pill so a permanently failing push (e.g. offline for hours) is
+  /// VISIBLE to the vendor instead of silently retried forever.
+  Future<int> pendingSyncCount() async {
+    final db = await database;
+    var n = 0;
+    for (final t in ['categories', 'subcategories', 'products', 'orders']) {
+      final c =
+          Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $t WHERE dirty = 1'));
+      n += c ?? 0;
+    }
+    return n;
+  }
+
+  /// True when an order id already exists (order ids must be unique -
+  /// a collision used to merge two different orders into one).
+  Future<bool> orderExists(String id) async {
+    final db = await database;
+    final rows = await db.query('orders', where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isNotEmpty;
+  }
+
+  /// Inserts an order and ALL its items in ONE transaction: a process
+  /// kill mid-save can never leave a half-written order behind (the
+  /// sync loop used to push exactly such truncated orders).
   Future<void> insertOrder(Order o) async {
     final db = await database;
-    await db.insert('orders', o.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
-    for (final it in o.items) {
-      await db.insert('order_items', it.toMap());
-    }
+    await db.transaction((txn) async {
+      // Collision safety: wipe any stale rows with this id first.
+      await txn.delete('order_items', where: 'order_id = ?', whereArgs: [o.id]);
+      await txn.insert('orders', o.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+      for (final it in o.items) {
+        await txn.insert('order_items', it.toMap());
+      }
+    });
   }
 
   Future<void> updateOrderStatus(String id, String status) async {
@@ -307,18 +347,21 @@ class LocalDb {
   /// the change syncs to every device of the vendor.
   Future<void> deleteOrderItem(String orderId, int itemId) async {
     final db = await database;
-    await db.delete('order_items', where: 'id = ?', whereArgs: [itemId]);
-    final remaining = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
-    var total = 0.0;
-    for (final r in remaining) {
-      total += ((r['rate'] as num? ?? 0).toDouble()) * ((r['qty'] as int? ?? 1));
-    }
-    await db.update(
-      'orders',
-      {'items_count': remaining.length, 'total': total, 'updated_at': nowMs(), 'dirty': 1},
-      where: 'id = ?',
-      whereArgs: [orderId],
-    );
+    await db.transaction((txn) async {
+      await txn.delete('order_items', where: 'id = ?', whereArgs: [itemId]);
+      final remaining =
+          await txn.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+      var total = 0.0;
+      for (final r in remaining) {
+        total += ((r['rate'] as num? ?? 0).toDouble()) * ((r['qty'] as int? ?? 1));
+      }
+      await txn.update(
+        'orders',
+        {'items_count': remaining.length, 'total': total, 'updated_at': nowMs(), 'dirty': 1},
+        where: 'id = ?',
+        whereArgs: [orderId],
+      );
+    });
   }
 
   /// Order history is retained for 1 month: older orders (and their item
@@ -327,11 +370,12 @@ class LocalDb {
   Future<void> purgeOldOrders() async {
     final db = await database;
     final cutoff = nowMs() - 31 * 24 * 3600 * 1000;
-    final old = await db.query('orders', where: 'created_at < ?', whereArgs: [cutoff]);
-    for (final o in old) {
-      await db.delete('order_items', where: 'order_id = ?', whereArgs: [o['id']]);
-    }
-    await db.delete('orders', where: 'created_at < ?', whereArgs: [cutoff]);
+    await db.transaction((txn) async {
+      await txn.delete('order_items',
+          where: 'order_id IN (SELECT id FROM orders WHERE created_at < ?)',
+          whereArgs: [cutoff]);
+      await txn.delete('orders', where: 'created_at < ?', whereArgs: [cutoff]);
+    });
   }
 
   Future<void> clearOrderDirty(String id) async {
@@ -353,26 +397,31 @@ class LocalDb {
       if (localUpdated >= remoteUpdated || localDirty) return false;
     }
     final data = Map<String, dynamic>.from(orderRow)..['dirty'] = 0;
-    await db.insert('orders', data, conflictAlgorithm: ConflictAlgorithm.replace);
+    // Replace the order row and its item history in ONE transaction, so
+    // a crash mid-apply can never destroy the local order history.
+    await db.transaction((txn) async {
+      await txn.insert('orders', data, conflictAlgorithm: ConflictAlgorithm.replace);
 
-    // Item snapshots (photo, name, rate, qty) are the ORDER HISTORY -
-    // they must survive even when the product was later deleted from
-    // the catalog. The remote copy replaces them, EXCEPT when the remote
-    // has no items while the order row itself says items should exist
-    // (a partial/failed push on another device): then the local history
-    // wins and is kept as is.
-    final localItems = await db.query('order_items', where: 'order_id = ?', whereArgs: [id]);
-    final remoteCount = (orderRow['items_count'] as int? ?? 0);
-    if (itemRows.isEmpty && localItems.isNotEmpty && remoteCount > 0) {
-      return true; // keep the local item snapshots
-    }
-    await db.delete('order_items', where: 'order_id = ?', whereArgs: [id]);
-    for (final it in itemRows) {
-      await db.insert(
-        'order_items',
-        Map<String, dynamic>.from(it)..['order_id'] = id,
-      );
-    }
+      // Item snapshots (photo, name, rate, qty) are the ORDER HISTORY -
+      // they must survive even when the product was later deleted from
+      // the catalog. The remote copy replaces them, EXCEPT when the remote
+      // has no items while the order row itself says items should exist
+      // (a partial/failed push on another device): then the local history
+      // wins and is kept as is.
+      final localItems =
+          await txn.query('order_items', where: 'order_id = ?', whereArgs: [id]);
+      final remoteCount = (orderRow['items_count'] as int? ?? 0);
+      if (itemRows.isEmpty && localItems.isNotEmpty && remoteCount > 0) {
+        return; // keep the local item snapshots
+      }
+      await txn.delete('order_items', where: 'order_id = ?', whereArgs: [id]);
+      for (final it in itemRows) {
+        await txn.insert(
+          'order_items',
+          Map<String, dynamic>.from(it)..['order_id'] = id,
+        );
+      }
+    });
     return true;
   }
 
@@ -505,9 +554,46 @@ class LocalDb {
       _ => '',
     };
     if (table.isEmpty) return 'Unknown item type';
+
+    // A restored child must never land in limbo: if its parent is
+    // still deleted, restore the parent (from its own tombstone) first
+    // - otherwise the child would be invisible everywhere AND gone
+    // from Recently Deleted.
+    if (type == 'subcategory') {
+      final pid = snap['category_id'] as String? ?? '';
+      final ok = pid.isEmpty ? false : await _ensureParentRestored('categories', 'category', pid);
+      if (!ok) return 'Restore its parent category first (it is in this list below).';
+    }
+    if (type == 'product') {
+      final pid = snap['subcategory_id'] as String? ?? '';
+      final ok = pid.isEmpty ? false : await _ensureParentRestored('subcategories', 'subcategory', pid);
+      if (!ok) return 'Restore its subcategory first (it is in this list below).';
+    }
+
     await db.insert(table, snap, conflictAlgorithm: ConflictAlgorithm.replace);
     await db.delete('tombstones', where: 'id = ?', whereArgs: [tombId]);
     return 'ok';
+  }
+
+  /// True when the parent row is alive; if it is deleted, its own
+  /// tombstone is restored first (recursively up the chain).
+  Future<bool> _ensureParentRestored(String table, String entityType, String parentId) async {
+    final db = await database;
+    final rows = await db.query(table, where: 'id = ?', whereArgs: [parentId], limit: 1);
+    if (rows.isNotEmpty && ((rows.first['deleted'] as int? ?? 0) == 0)) {
+      return true;
+    }
+    final tombs =
+        await db.query('tombstones', where: 'entity_type = ?', whereArgs: [entityType]);
+    for (final tomb in tombs) {
+      try {
+        final s = jsonDecode(tomb['snapshot'] as String) as Map;
+        if (s['id'] == parentId) {
+          return await restoreTombstone(tomb['id'] as int) == 'ok';
+        }
+      } catch (_) {}
+    }
+    return false;
   }
 
   Future<void> deleteTombstone(int id) async {

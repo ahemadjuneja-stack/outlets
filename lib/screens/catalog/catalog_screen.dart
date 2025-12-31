@@ -102,9 +102,36 @@ class _CatalogScreenState extends State<CatalogScreen> {
       );
     }
     if (_categoryId == null) return _level1(catalog);
-    final cat = _cat(catalog.categories)!;
+    final cat = _cat(catalog.categories);
+    if (cat == null) {
+      // The open category was deleted on another device (sync): fall
+      // back a level instead of crashing on a stale id.
+      _scheduleReset(dropSub: false);
+      return _level1(catalog);
+    }
     if (_subcategoryId == null) return _level2(catalog, cat);
-    return _level3(catalog, _sub(catalog.subcategories)!);
+    final sub = _sub(catalog.subcategories);
+    if (sub == null) {
+      // Same guard for a deleted subcategory.
+      _scheduleReset(dropSub: true);
+      return _level2(catalog, cat);
+    }
+    return _level3(catalog, sub);
+  }
+
+  /// Clears a stale (deleted-via-sync) level after the current frame.
+  void _scheduleReset({required bool dropSub}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() {
+        if (dropSub) {
+          _subcategoryId = null;
+        } else {
+          _categoryId = null;
+          _subcategoryId = null;
+        }
+      });
+    });
   }
 
   // ------------------------------ Level 1 ------------------------------

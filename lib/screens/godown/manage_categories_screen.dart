@@ -301,7 +301,12 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
               TextField(
                 controller: name,
                 textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Category Name'),
+                // Sync rules refuse names longer than 80 chars.
+                maxLength: 80,
+                decoration: const InputDecoration(
+                  labelText: 'Category Name',
+                  counterText: '',
+                ),
               ),
             ],
           ),
@@ -375,7 +380,12 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
               TextField(
                 controller: name,
                 textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Subcategory Name'),
+                // Sync rules refuse names longer than 80 chars.
+                maxLength: 80,
+                decoration: const InputDecoration(
+                  labelText: 'Subcategory Name',
+                  counterText: '',
+                ),
               ),
             ],
           ),

@@ -56,22 +56,30 @@ class _CartScreenState extends State<CartScreen> {
 
     final shopName = _shop.text.trim();
     setState(() => _placing = true);
-    await context.read<OrdersProvider>().placeOrder(
-          // Shop name doubles as the customer/display name on the minimal
-          // default checkout (Customer Name field is intentionally gone).
-          customerName: shopName,
-          shopName: shopName,
-          city: _city.text,
-          address: _address.text,
-          mobile: mobile,
-          note: _note.text,
-          cartItems: cart.items,
-        );
-    await cart.clear();
-    if (!mounted) return;
-    setState(() => _placing = false);
-    _toast('Order saved - shop staff will see it for packing');
-    Navigator.of(context).pop();
+    try {
+      await context.read<OrdersProvider>().placeOrder(
+        // Shop name doubles as the customer/display name on the minimal
+        // default checkout (Customer Name field is intentionally gone).
+        customerName: shopName,
+        shopName: shopName,
+        city: _city.text,
+        address: _address.text,
+        mobile: mobile,
+        note: _note.text,
+        cartItems: cart.items,
+      );
+      await cart.clear();
+      if (!mounted) return;
+      _toast('Order saved - shop staff will see it for packing');
+      Navigator.of(context).pop();
+    } catch (_) {
+      // Never leave the button stuck on a spinner: the cart stays as
+      // it is so the vendor can simply tap Place Order again.
+      if (!mounted) return;
+      _toast('Order could not be saved. Please try again.');
+    } finally {
+      if (mounted) setState(() => _placing = false);
+    }
   }
 
   void _toast(String msg) {
@@ -165,7 +173,15 @@ class _CartScreenState extends State<CartScreen> {
                         child: SizedBox(
                           width: 74,
                           height: 74,
-                          child: SyncedImage(photoBase64: first.photoBase64),
+                          // Decode at 148 px, not screen width: a 74 px
+                          // thumb was decoded at ~1080 px before (~15x
+                          // oversampling on every cart row).
+                          child: SyncedImage(
+                            photoBase64: first.photoBase64,
+                            width: 74,
+                            height: 74,
+                            cacheWidth: 148,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -211,25 +227,31 @@ class _CartScreenState extends State<CartScreen> {
                       padding: const EdgeInsets.only(top: 8),
                       child: Row(
                         children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: AppColors.surface2,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: AppColors.border, width: 1),
+                          // A variant-less product used to render an
+                          // empty bordered chip here - skip it instead.
+                          if (it.size.isNotEmpty || it.variant.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: AppColors.surface2,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: AppColors.border, width: 1),
+                              ),
+                              child: Text(
+                                [if (it.size.isNotEmpty) it.size, if (it.variant.isNotEmpty) it.variant]
+                                    .join('  •  '),
+                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                              ),
                             ),
-                            child: Text(
-                              [if (it.size.isNotEmpty) it.size, if (it.variant.isNotEmpty) it.variant]
-                                  .join('  •  '),
-                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-                            ),
-                          ),
                           const Spacer(),
                           QtyStepper(
                             value: it.qty,
                             size: 36,
-                            onChanged: (q) {
-                              if (it.dbId != null) cart.setQty(it.dbId!, q);
+                            onPlus: () {
+                              if (it.dbId != null) cart.stepQty(it.dbId!, 1);
+                            },
+                            onMinus: () {
+                              if (it.dbId != null) cart.stepQty(it.dbId!, -1);
                             },
                           ),
                           IconButton(

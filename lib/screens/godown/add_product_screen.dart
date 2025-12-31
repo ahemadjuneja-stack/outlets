@@ -134,12 +134,12 @@ class _AddProductScreenState extends State<AddProductScreen> {
       _drafts.removeAt(index).dispose();
       if (_drafts.isEmpty) {
         _index = 0;
-      } else if (_index >= _drafts.length) {
-        _index = _drafts.length - 1;
-      }
-      // Stay on the same slide position after a removal.
-      if (_pageController.hasClients) {
-        _pageController.jumpToPage(_index.clamp(0, _drafts.length - 1));
+      } else {
+        if (_index >= _drafts.length) _index = _drafts.length - 1;
+        // Stay on the same slide position after a removal.
+        if (_pageController.hasClients) {
+          _pageController.jumpToPage(_index);
+        }
       }
     });
   }
@@ -153,15 +153,20 @@ class _AddProductScreenState extends State<AddProductScreen> {
   String _autoName(CatalogProvider catalog, _PhotoDraft d, int index) {
     final labels = d.labels();
     final subName = catalog.subcategoryName(d.subcategoryId ?? '');
+    String name;
     if (labels.isNotEmpty) {
       var joined = labels.join(' • ');
       if (joined.length > 40) joined = '${labels.take(3).join(' • ')}...';
-      return _drafts.length > 1 ? '$joined ${index + 1}' : joined;
+      name = _drafts.length > 1 ? '$joined ${index + 1}' : joined;
+    } else {
+      final base =
+          catalog.products.where((p) => p.subcategoryId == d.subcategoryId).length;
+      final count = base + index;
+      name = subName.isEmpty ? 'Product ${count + 1}' : '$subName ${count + 1}';
     }
-    final base =
-        catalog.products.where((p) => p.subcategoryId == d.subcategoryId).length;
-    final count = base + index;
-    return subName.isEmpty ? 'Product ${count + 1}' : '$subName ${count + 1}';
+    // Hard cap: the sync rules reject product names longer than 120
+    // chars - never generate one that would be refused upstream.
+    return name.length > 120 ? '${name.substring(0, 117)}...' : name;
   }
 
   /// Validates every slide, then saves all photos as separate products
@@ -176,20 +181,14 @@ class _AddProductScreenState extends State<AddProductScreen> {
       final d = _drafts[i];
       if (d.subcategoryId == null) {
         _toast('Photo ${i + 1}: select its category and subcategory first');
-        setState(() {
-          _index = i;
-          _pageController.jumpToPage(i);
-        });
+        _jumpTo(i);
         return;
       }
       if (showPrice) {
         final r = double.tryParse(d.rate.text.trim());
-        if (r == null || r < 0) {
-          _toast('Photo ${i + 1}: enter a valid rate');
-          setState(() {
-            _index = i;
-            _pageController.jumpToPage(i);
-          });
+        if (r == null || r < 0 || !r.isFinite || r > 999999999) {
+          _toast('Photo ${i + 1}: enter a valid rate (0 - 99,99,99,999)');
+          _jumpTo(i);
           return;
         }
       }
@@ -204,12 +203,14 @@ class _AddProductScreenState extends State<AddProductScreen> {
     // One product per photo - saved one by one with live progress.
     for (var i = 0; i < _drafts.length; i++) {
       final d = _drafts[i];
-      final labels = d.labels();
       final qtyMap = <String, int>{};
       for (final b in d.boxes) {
         final l = b.label.text.trim();
         if (l.isNotEmpty && b.qty >= 1) qtyMap[l] = b.qty;
       }
+      // qtyMap keys are unique by construction, so the variant list can
+      // never contain duplicates even if two boxes share a label.
+      final labels = qtyMap.keys.toList();
       final rate =
           showPrice ? (double.tryParse(d.rate.text.trim()) ?? 0.0) : 0.0;
       await catalog.addProduct(
@@ -231,6 +232,12 @@ class _AddProductScreenState extends State<AddProductScreen> {
         : '${_drafts.length} products added to inventory';
     Navigator.of(context).pop();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  /// Jump to a slide (validation errors) - only when the pager exists.
+  void _jumpTo(int i) {
+    setState(() => _index = i);
+    if (_pageController.hasClients) _pageController.jumpToPage(i);
   }
 
   void _toast(String msg) {
@@ -577,9 +584,11 @@ class _AddProductScreenState extends State<AddProductScreen> {
           TextField(
             controller: d.rate,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            maxLength: 12,
             decoration: const InputDecoration(
               labelText: 'Rate / Price (\u20B9)',
               prefixIcon: Icon(Icons.currency_rupee),
+              counterText: '',
             ),
           ),
         ],
@@ -604,9 +613,15 @@ class _AddProductScreenState extends State<AddProductScreen> {
             minimumSize: const Size.fromHeight(50),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           ),
-          onPressed: () => setState(() => d.boxes.add(_VariantBox())),
+          // Cap at 50 variant boxes: the sync rules refuse products with
+          // more, and the product would silently never sync.
+          onPressed: d.boxes.length >= 50
+              ? null
+              : () => setState(() => d.boxes.add(_VariantBox())),
           icon: const Icon(Icons.add, size: 26),
-          label: const Text('Add Variant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          label: Text(
+              d.boxes.length >= 50 ? 'Variant limit reached (50)' : 'Add Variant',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         ),
       ],
     );
@@ -664,9 +679,11 @@ class _AddProductScreenState extends State<AddProductScreen> {
             child: TextField(
               controller: box.label,
               textCapitalization: TextCapitalization.words,
+              maxLength: 80,
               decoration: const InputDecoration(
                 labelText: 'Variant (e.g. Red, 1kg, A)',
                 isDense: true,
+                counterText: '',
               ),
             ),
           ),

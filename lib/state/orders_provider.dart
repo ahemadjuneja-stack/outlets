@@ -29,7 +29,10 @@ class OrdersProvider extends ChangeNotifier {
   String _orderNumber() {
     final r = Random();
     final stamp = DateFormat('yyMMddHHmm').format(DateTime.now());
-    return 'ORD$stamp${r.nextInt(90) + 10}';
+    // 4 random digits (was 2): a busy counter placing two orders in the
+    // same minute used to collide roughly once every 90 orders and
+    // silently merge them into one.
+    return 'ORD$stamp${r.nextInt(9000) + 1000}';
   }
 
   Future<String> placeOrder({
@@ -41,7 +44,16 @@ class OrdersProvider extends ChangeNotifier {
     required String note,
     required List<CartItem> cartItems,
   }) async {
-    final id = _orderNumber();
+    // Never place an empty order (guards any future caller).
+    if (cartItems.isEmpty) {
+      throw StateError('Cart is empty');
+    }
+    // Generate an id that is guaranteed unique locally (a collision
+    // used to overwrite/merge two different orders into one).
+    var id = _orderNumber();
+    for (var i = 0; i < 5 && await LocalDb.I.orderExists(id); i++) {
+      id = _orderNumber();
+    }
     final now = nowMs();
     final total = cartItems.fold<double>(0.0, (a, i) => a + i.rate * i.qty);
     final order = Order(

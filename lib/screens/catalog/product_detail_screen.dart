@@ -73,10 +73,12 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
   }
 
   void _onPlus(Product p, String label) {
-    final cart = context.read<CartProvider>();
     // Default (minimum) quantity: the FIRST "+" tap adds the whole default
-    // quantity at once (e.g. 3 pieces); afterwards "+" / "-" step by 1.
-    final current = cart.qtyOf(p.id, label);
+    // quantity at once (e.g. 3 pieces); afterwards "+" steps by 1.
+    // The provider serialises every write AND re-reads the stored row,
+    // so rapid double-taps give default + 1 - never a duplicate row and
+    // never default + default.
+    final current = context.read<CartProvider>().qtyOf(p.id, label);
     final step = current == 0 ? p.defaultQtyOf(label) : 1;
     context.read<CartProvider>().add(CartItem(
           productId: p.id,
@@ -132,7 +134,13 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
               itemBuilder: (_, i) => _photoPage(products[i], i, cacheW),
             ),
           ),
-          _panel(p),
+          // Bounded panel: Flexible keeps the photo area alive even when
+          // a product has MANY variant rows (the panel used to grow
+          // unbounded and squeeze the photo to zero -> overflow stripes).
+          Flexible(
+            fit: FlexFit.loose,
+            child: _panel(p),
+          ),
         ],
       ),
     );

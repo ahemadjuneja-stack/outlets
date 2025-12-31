@@ -104,9 +104,35 @@ class _InventoryScreenState extends State<InventoryScreen> {
       );
     }
     if (_categoryId == null) return _categories(catalog);
-    final cat = _cat(catalog.categories)!;
+    final cat = _cat(catalog.categories);
+    if (cat == null) {
+      // The open category was deleted on another device (sync): fall
+      // back a level instead of crashing on a stale id.
+      _scheduleReset(dropSub: false);
+      return _categories(catalog);
+    }
     if (_subcategoryId == null) return _subcategories(catalog, cat);
-    return _products(catalog, _sub(catalog.subcategories)!);
+    final sub = _sub(catalog.subcategories);
+    if (sub == null) {
+      _scheduleReset(dropSub: true);
+      return _subcategories(catalog, cat);
+    }
+    return _products(catalog, sub);
+  }
+
+  /// Clears a stale (deleted-via-sync) level after the current frame.
+  void _scheduleReset({required bool dropSub}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() {
+        if (dropSub) {
+          _subcategoryId = null;
+        } else {
+          _categoryId = null;
+          _subcategoryId = null;
+        }
+      });
+    });
   }
 
   // ---------------------------- Categories ----------------------------

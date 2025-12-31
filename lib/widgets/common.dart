@@ -57,6 +57,12 @@ class SyncedImage extends StatelessWidget {
   static const int _maxDecoded = 24;
   static final LinkedHashMap<String, Uint8List> _b64Cache = LinkedHashMap();
 
+  /// Total bytes pinned by the cache (values + keys). A pure entry-count
+  /// cap allowed ~20 MB of compressed photos + ~20 MB of key strings on
+  /// low-end phones - the byte budget bounds the real cost.
+  static int _b64CacheBytes = 0;
+  static const int _b64CacheMaxBytes = 20 * 1024 * 1024;
+
   static Uint8List decodeBase64Once(String b64) {
     final hit = _b64Cache.remove(b64);
     if (hit != null) {
@@ -65,8 +71,13 @@ class SyncedImage extends StatelessWidget {
     }
     final bytes = base64Decode(b64);
     _b64Cache[b64] = bytes;
-    while (_b64Cache.length > _maxDecoded) {
-      _b64Cache.remove(_b64Cache.keys.first);
+    _b64CacheBytes += bytes.lengthInBytes + b64.length;
+    while (_b64Cache.length > _maxDecoded ||
+        (_b64CacheBytes > _b64CacheMaxBytes && _b64Cache.length > 4)) {
+      final eldest = _b64Cache.keys.first;
+      final removed = _b64Cache.remove(eldest);
+      _b64CacheBytes -= (removed?.lengthInBytes ?? 0) + eldest.length;
+      if (_b64Cache.isEmpty) break;
     }
     return bytes;
   }
@@ -257,12 +268,22 @@ class ThumbCard extends StatelessWidget {
 }
 
 /// Big +/- quantity stepper for buzurg-friendly tapping.
+/// The buttons fire RELATIVE steps ([onPlus] / [onMinus]) instead of an
+/// absolute value: a rapid second tap used to read a stale `value` and
+/// compute the wrong absolute quantity (1 tapped 4x fast -> stuck at 2).
 class QtyStepper extends StatelessWidget {
   final int value;
-  final ValueChanged<int> onChanged;
+  final VoidCallback? onPlus;
+  final VoidCallback? onMinus;
   final double size;
 
-  const QtyStepper({super.key, required this.value, required this.onChanged, this.size = 46});
+  const QtyStepper({
+    super.key,
+    required this.value,
+    required this.onPlus,
+    required this.onMinus,
+    this.size = 46,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -276,7 +297,7 @@ class QtyStepper extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _btn(Icons.remove, () { if (value > 1) onChanged(value - 1); }),
+          _btn(Icons.remove, () => onMinus?.call()),
           SizedBox(
             width: size + 6,
             child: Text(
@@ -285,7 +306,7 @@ class QtyStepper extends StatelessWidget {
               style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
             ),
           ),
-          _btn(Icons.add, () => onChanged(value + 1)),
+          _btn(Icons.add, () => onPlus?.call()),
         ],
       ),
     );
@@ -343,6 +364,9 @@ class EmptyState extends StatelessWidget {
 }
 
 /// Cloud sync status pill for app bars. Tap to force a sync.
+/// Shows a warning state (cloud with a badge) when items are waiting to
+/// sync - a permanently failing push was invisible before; now the
+/// vendor always sees that something has not reached the cloud yet.
 class SyncPill extends StatelessWidget {
   const SyncPill();
 
@@ -354,19 +378,49 @@ class SyncPill extends StatelessWidget {
       builder: (context, _) {
         final IconData icon;
         final Color color;
+        final String tooltip;
         if (s.syncing) {
           icon = Icons.sync;
           color = AppColors.accent;
+          tooltip = 'Syncing...';
+        } else if (s.pendingCount > 0 || s.lastPushFailed) {
+          icon = Icons.cloud_upload_outlined;
+          color = s.pendingCount > 0 ? Colors.orange : AppColors.textDim;
+          tooltip = s.pendingCount > 0
+              ? '${s.pendingCount} item${s.pendingCount == 1 ? '' : 's'} waiting to sync - tap to retry'
+              : 'Last sync did not finish - tap to retry';
         } else if (s.lastSyncAt != null) {
           icon = Icons.cloud_done_outlined;
           color = AppColors.ok;
+          tooltip = 'All changes synced';
         } else {
           icon = Icons.cloud_off_outlined;
           color = AppColors.textDim;
+          tooltip = 'Sync now';
         }
         return IconButton(
-          tooltip: s.syncing ? 'Syncing...' : 'Sync now',
-          icon: Icon(icon, color: color),
+          tooltip: tooltip,
+          icon: Stack(
+            alignment: Alignment.center,
+            children: [
+              Icon(icon, color: color),
+              if (!s.syncing && s.pendingCount > 0)
+                Positioned(
+                  top: 6,
+                  right: 4,
+                  child: Container(
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: const BoxDecoration(color: Colors.orange, shape: BoxShape.circle),
+                    constraints: const BoxConstraints(minWidth: 13, minHeight: 13),
+                    child: Text(
+                      '${s.pendingCount > 9 ? '9+' : s.pendingCount}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w900, color: Colors.black),
+                    ),
+                  ),
+                ),
+            ],
+          ),
           onPressed: s.syncing ? null : () => s.run(),
         );
       },
@@ -537,9 +591,15 @@ class _NaturalGalleryCardState extends State<NaturalGalleryCard> {
     final b64 = widget.photoBase64;
     if (b64 == null || b64.isEmpty) return null;
     try {
-      // Same cached bytes as the display image -> same ImageProvider ->
-      // the aspect measurement reuses the already-decoded picture.
-      return MemoryImage(SyncedImage.decodeBase64Once(b64));
+      // Aspect measurement only needs w/h - decode the cached bytes at
+      // a TINY width (24 px) instead of full resolution. A 12 MP base64
+      // photo used to decode at full size here just to learn its ratio
+      // (~48 MB of raw pixels per tile, on top of the display decode).
+      return ResizeImage(
+        MemoryImage(SyncedImage.decodeBase64Once(b64)),
+        width: 24,
+        policy: ResizeImagePolicy.fit,
+      );
     } catch (_) {
       return null;
     }
@@ -699,7 +759,13 @@ class _NaturalPhotoState extends State<NaturalPhoto> {
     }
     if (provider == null && widget.photoBase64 != null && widget.photoBase64!.isNotEmpty) {
       try {
-        provider = MemoryImage(SyncedImage.decodeBase64Once(widget.photoBase64!));
+        // Tiny decode (24 px): measuring the ratio must never decode a
+        // full-resolution photo (see NaturalGalleryCard._memoryProvider).
+        provider = ResizeImage(
+          MemoryImage(SyncedImage.decodeBase64Once(widget.photoBase64!)),
+          width: 24,
+          policy: ResizeImagePolicy.fit,
+        );
       } catch (_) {}
     }
     if (provider == null) {

@@ -26,6 +26,15 @@ class SyncService extends ChangeNotifier {
   DateTime? lastSyncAt;
   void Function()? onSyncDone;
 
+  /// Rows that still have to be pushed. Updated after every run and
+  /// shown by the SyncPill - a permanently failing push (offline for
+  /// hours, a rejected write) is now VISIBLE instead of silently
+  /// retried forever.
+  int pendingCount = 0;
+
+  /// True when the last run could not push everything.
+  bool lastPushFailed = false;
+
   String? get vendorId => _vendorId;
 
   void attach(String uid) {
@@ -54,16 +63,42 @@ class SyncService extends ChangeNotifier {
     if (uid == null || syncing) return;
     syncing = true;
     notifyListeners();
+    var pushFailed = false;
     try {
-      await _pushCategories(uid);
-      await _pushSubcategories(uid);
-      await _pushProducts(uid);
-      await _pushOrders(uid);
-      await _pull(uid);
-      lastSyncAt = DateTime.now();
-    } catch (_) {
-      // Offline / Firebase unreachable: stay calm, retry on next cycle.
+      // Each stage is isolated: one failing collection must not stop
+      // the others from being pushed or pulled.
+      try {
+        await _pushCategories(uid);
+      } catch (_) {
+        pushFailed = true;
+      }
+      try {
+        await _pushSubcategories(uid);
+      } catch (_) {
+        pushFailed = true;
+      }
+      try {
+        await _pushProducts(uid);
+      } catch (_) {
+        pushFailed = true;
+      }
+      try {
+        await _pushOrders(uid);
+      } catch (_) {
+        pushFailed = true;
+      }
+      try {
+        await _pull(uid);
+      } catch (_) {
+        // Offline / Firebase unreachable: keep calm, retry on next cycle.
+      }
+      if (!pushFailed) lastSyncAt = DateTime.now();
+      lastPushFailed = pushFailed;
     } finally {
+      // Recount the rows that are still waiting, whatever happened.
+      try {
+        pendingCount = await LocalDb.I.pendingSyncCount();
+      } catch (_) {}
       syncing = false;
       notifyListeners();
       onSyncDone?.call();

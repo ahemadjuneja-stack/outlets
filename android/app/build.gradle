@@ -75,10 +75,18 @@ android {
 
     buildTypes {
         release {
+            // NEVER silently fall back to debug signing for a release
+            // build: a debug-signed APK cannot be installed over the
+            // release-signed app (and any store rejects it). CI always
+            // provides key.properties; a local build without it now
+            // fails loudly instead of shipping a wrong-signed APK.
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.release
             } else {
-                signingConfig = signingConfigs.debug
+                throw new GradleException(
+                    "Release build requires android/key.properties + the release keystore.\n" +
+                    "See .gitignore comments: CI restores them from GitHub Actions secrets."
+                )
             }
             shrinkResources = false
             minifyEnabled = false

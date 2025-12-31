@@ -32,20 +32,28 @@ class _RecentlyDeletedScreenState extends State<RecentlyDeletedScreen> {
     if (mounted) setState(() => _rows = rows);
   }
 
+  bool _restoring = false;
+
   Future<void> _restore(Tombstone t) async {
-    final result = await LocalDb.I.restoreTombstone(t.id);
-    if (!mounted) return;
-    if (result == 'ok') {
-      await context.read<CatalogProvider>().reload();
-      // Push the resurrection to the cloud right away.
-      SyncService.I.schedule();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${t.name} restored')),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
+    if (_restoring) return; // double-tap guard
+    _restoring = true;
+    try {
+      final result = await LocalDb.I.restoreTombstone(t.id);
+      if (!mounted) return;
+      if (result == 'ok') {
+        await context.read<CatalogProvider>().reload();
+        // Push the resurrection to the cloud right away.
+        SyncService.I.schedule();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${t.name} restored')),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
+      }
+      _load();
+    } finally {
+      _restoring = false;
     }
-    _load();
   }
 
   Future<void> _clearAll() async {
@@ -53,7 +61,11 @@ class _RecentlyDeletedScreenState extends State<RecentlyDeletedScreen> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Clear all?'),
-        content: const Text('Deleted items older than today will be gone forever and cannot be restored.'),
+        // The dialog text must match what the button REALLY does:
+        // clearTombstones() removes EVERY tombstone - including items
+        // deleted today - so say exactly that.
+        content: const Text(
+            'ALL items in this list will be gone forever and cannot be restored - including items deleted today.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           FilledButton(
