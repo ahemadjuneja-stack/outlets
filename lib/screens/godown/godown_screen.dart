@@ -12,6 +12,7 @@ import 'inventory_screen.dart';
 import 'manage_categories_screen.dart';
 import 'orders_screen.dart';
 import 'recently_deleted_screen.dart';
+import '../settings_screen.dart';
 
 /// Godown tab - large, clear entry points for shop staff.
 class GodownScreen extends StatelessWidget {
@@ -29,7 +30,11 @@ class GodownScreen extends StatelessWidget {
           const SyncPill(),
           PopupMenuButton<String>(
             onSelected: (v) async {
-              if (v == 'update') {
+              if (v == 'settings') {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                );
+              } else if (v == 'update') {
                 await checkForUpdateAndPrompt(context);
               } else if (v == 'deleted') {
                 Navigator.of(context).push(
@@ -40,6 +45,7 @@ class GodownScreen extends StatelessWidget {
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'settings', child: Text('Settings')),
               PopupMenuItem(value: 'update', child: Text('Check for Update')),
               PopupMenuItem(value: 'deleted', child: Text('Recently Deleted')),
               PopupMenuItem(value: 'logout', child: Text('Sign Out')),
@@ -57,7 +63,7 @@ class GodownScreen extends StatelessWidget {
                 _BigCard(
                   icon: Icons.inventory_2_outlined,
                   title: 'Inventory',
-                  subtitle: 'Add products, rates, sizes & variants',
+                  subtitle: 'Add products with photos & flexible variants',
                   badge: '+',
                   countLabel: '${catalog.inventoryProducts.length} items',
                   onTap: () => Navigator.of(context).push(

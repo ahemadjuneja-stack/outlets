@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../app_theme.dart';
 import '../../models.dart';
 import '../../state/catalog_provider.dart';
+import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 import 'add_product_screen.dart';
 
@@ -38,7 +39,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
           ? const EmptyState(
               icon: Icons.inventory_2_outlined,
               title: 'No products yet',
-              subtitle: 'Tap "Add Product" to create your first product\nwith photo, rate, sizes and variants.',
+              subtitle: 'Tap "Add Product" to create your first product\nwith a photo and flexible variant labels.',
             )
           : ListView.builder(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
@@ -49,6 +50,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
   }
 
   Widget _tile(CatalogProvider catalog, Product p) {
+    final showPrice = context.watch<SettingsProvider>().showPrice;
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(10),
@@ -86,11 +88,12 @@ class _InventoryScreenState extends State<InventoryScreen> {
                 const SizedBox(height: 6),
                 Row(
                   children: [
-                    Text(
-                      money(p.rate),
-                      style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: AppColors.accent),
-                    ),
-                    const SizedBox(width: 10),
+                    if (showPrice)
+                      Text(
+                        money(p.rate),
+                        style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: AppColors.accent),
+                      ),
+                    if (showPrice) const SizedBox(width: 10),
                     if (p.stockOut)
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

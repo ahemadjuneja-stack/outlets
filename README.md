@@ -8,7 +8,7 @@ Offline-first mobile catalog, order-taking and godown/staff order-packing app bu
 - ~75% offline: everything is stored locally (SQLite), photos live in the app's private storage
 - ~25% online: Firebase Auth + Cloud Firestore sync, subscription control and in-app OTA updates
 
-> Note: instead of hard-coded colors, products have a **free-text Variants** field - the vendor writes whatever applies (Cotton, Silk, Red, Plain...) and the catalog shows exactly those chips. Sizes are free-text too.
+> Note: products use a single **free-text Variants** list - the vendor types whatever labels apply (MIX, A, B, C, D, 1kg, Black, White, Red, Blue...). Each label becomes one clean row in the product view with direct **- / +** cart controls. Prices are optional and hidden by default (Settings -> Show Price).
 
 ---
 
@@ -19,15 +19,16 @@ Offline-first mobile catalog, order-taking and godown/staff order-packing app bu
 | Catalog L1 | Unlimited categories, 9:5 photo thumbnails |
 | Catalog L2 | Unlimited subcategories, 1:1 square thumbnails |
 | Catalog L3 | Products in 16:9; tap to open a left-right swipe gallery of the subcategory's photos |
-| Product view | Below the photo: rate, custom size chips, custom variant chips, quantity, big Add to Cart |
-| Cart | Customer Name, Shop Name, City, Address, Mobile; saves order locally with a full snapshot (photo, name, rate, size, variant, qty) |
-| Godown - Inventory (+) | Add product with photo (copied to private storage), rate, sizes & variants; mark out-of-stock (removed from active catalog everywhere) or delete |
+| Product view | Photo fits ANY aspect ratio, double-tap to zoom, smooth left-right swiping; below the photo: flexible variant rows (custom labels) each with direct - / + cart controls - no separate Add to Cart button |
+| Cart | Minimal checkout: Shop Name + City by default; Mobile / Address appear behind a "+" expand button; saves order locally with a full snapshot (photo, name, variant, qty) |
+| Godown - Inventory (+) | Add product with photo (copied to private storage) and flexible variant labels; mark out-of-stock (removed from active catalog everywhere) or delete |
 | Godown - Categories | Add/delete categories and subcategories |
 | Godown - Edit Names & Photos | Rename categories/subcategories and replace thumbnails |
 | Godown - Customer Orders | Date, customer, shop, city; tap for full packing view with large product photos; New -> Packed flow |
 | Recently Deleted | 30-day recovery of accidentally deleted categories/subcategories/products (local + synced deletes) |
 | Multi-device | Same vendor account on vendor's phone and shop staff's phone - no staff code. Orders taken outside appear for staff to pack |
 | Subscription | `vendors/{uid}/account/main` with `isActive`, `expiryDate`, `maxDevices`, `plan` - ready for future Razorpay |
+| Settings | **Show Price** toggle (OFF by default): when OFF, no price box while adding products and no prices in the product view, cart or orders - customers read prices from the photos |
 | OTA updates | Reads `app_config/version` from Firestore and installs new APKs in-app; local DB and private images survive |
 
 ## Project structure
@@ -47,6 +48,7 @@ lib/
     catalog_provider.dart       # categories/subcategories/products
     cart_provider.dart          # cart (local)
     orders_provider.dart        # orders (local-first, synced)
+    settings_provider.dart      # local settings (SharedPreferences)
   screens/
     login_screen.dart
     subscription_gate.dart
@@ -55,6 +57,7 @@ lib/
     godown/                     # godown_screen, inventory, add_product,
                                 # manage_categories, edit_names_thumbs,
                                 # orders, order_detail, recently_deleted
+    settings_screen.dart        # Show Price toggle (OFF by default)
   widgets/common.dart           # SyncedImage, ThumbCard, QtyStepper, badges...
 android/                        # Gradle 8.4 / AGP 8.3 / minSdk 23 / targetSdk 34
 .github/workflows/build_apk.yml # CI: build + GitHub Releases

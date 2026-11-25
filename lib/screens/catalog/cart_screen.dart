@@ -5,11 +5,13 @@ import '../../app_theme.dart';
 import '../../models.dart';
 import '../../state/cart_provider.dart';
 import '../../state/orders_provider.dart';
+import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
-/// Cart with customer details. Placing an order saves it locally first
-/// (works fully offline) and syncs it later with a snapshot of every item
-/// (photo, name, rate, size, variant, quantity).
+/// Cart with a minimal checkout: only Shop Name and City Name show by
+/// default. Optional Mobile Number / Address appear behind a clean "+"
+/// expand button, so the default screen stays clutter-free for fast order
+/// taking. Prices are shown only if "Show Price" is ON in Settings.
 class CartScreen extends StatefulWidget {
   const CartScreen({super.key});
 
@@ -18,16 +20,15 @@ class CartScreen extends StatefulWidget {
 }
 
 class _CartScreenState extends State<CartScreen> {
-  final _name = TextEditingController();
   final _shop = TextEditingController();
   final _city = TextEditingController();
   final _address = TextEditingController();
   final _mobile = TextEditingController();
+  bool _moreDetails = false; // + expand: Mobile / Address
   bool _placing = false;
 
   @override
   void dispose() {
-    _name.dispose();
     _shop.dispose();
     _city.dispose();
     _address.dispose();
@@ -38,20 +39,23 @@ class _CartScreenState extends State<CartScreen> {
   Future<void> _placeOrder() async {
     final cart = context.read<CartProvider>();
     if (cart.items.isEmpty) return;
-    if (_name.text.trim().isEmpty) {
-      _toast('Please enter Customer Name');
+    if (_shop.text.trim().isEmpty) {
+      _toast('Please enter the Shop Name');
       return;
     }
     final mobile = _mobile.text.trim();
-    if (mobile.isEmpty || !RegExp(r'^[0-9+\-\s]{6,15}$').hasMatch(mobile)) {
+    if (_moreDetails && mobile.isNotEmpty && !RegExp(r'^[0-9+\-\s]{6,15}$').hasMatch(mobile)) {
       _toast('Please enter a valid Mobile Number');
       return;
     }
 
+    final shopName = _shop.text.trim();
     setState(() => _placing = true);
     await context.read<OrdersProvider>().placeOrder(
-          customerName: _name.text,
-          shopName: _shop.text,
+          // Shop name doubles as the customer/display name on the minimal
+          // default checkout (Customer Name field is intentionally gone).
+          customerName: shopName,
+          shopName: shopName,
           city: _city.text,
           address: _address.text,
           mobile: mobile,
@@ -72,6 +76,7 @@ class _CartScreenState extends State<CartScreen> {
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<CartProvider>();
+    final showPrice = context.watch<SettingsProvider>().showPrice;
     return Scaffold(
       appBar: AppBar(title: Text('My Cart (${cart.count})')),
       body: cart.items.isEmpty
@@ -83,12 +88,14 @@ class _CartScreenState extends State<CartScreen> {
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                ...cart.items.map(_itemTile),
+                ...cart.items.map((it) => _itemTile(it, showPrice)),
                 const SizedBox(height: 18),
                 _customerForm(),
                 const SizedBox(height: 18),
-                _totalRow(cart.total),
-                const SizedBox(height: 14),
+                if (showPrice) ...[
+                  _totalRow(cart.total),
+                  const SizedBox(height: 14),
+                ],
                 FilledButton(
                   onPressed: _placing ? null : _placeOrder,
                   child: _placing
@@ -97,7 +104,7 @@ class _CartScreenState extends State<CartScreen> {
                           height: 24,
                           child: CircularProgressIndicator(color: AppColors.onAccent, strokeWidth: 3),
                         )
-                      : Text('Place Order  •  ${money(cart.total)}'),
+                      : Text(showPrice ? 'Place Order  •  ${money(cart.total)}' : 'Place Order'),
                 ),
                 const SizedBox(height: 24),
               ],
@@ -105,7 +112,7 @@ class _CartScreenState extends State<CartScreen> {
     );
   }
 
-  Widget _itemTile(CartItem it) {
+  Widget _itemTile(CartItem it, bool showPrice) {
     final cart = context.read<CartProvider>();
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -136,18 +143,21 @@ class _CartScreenState extends State<CartScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  [
-                    if (it.size.isNotEmpty) 'Size: ${it.size}',
-                    if (it.variant.isNotEmpty) 'Variant: ${it.variant}',
-                  ].join('  •  '),
-                  style: const TextStyle(fontSize: 13.5, color: AppColors.textDim),
-                ),
+                if (it.size.isNotEmpty || it.variant.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    [if (it.size.isNotEmpty) it.size, if (it.variant.isNotEmpty) it.variant].join('  •  '),
+                    style: const TextStyle(fontSize: 13.5, color: AppColors.textDim),
+                  ),
+                ],
                 const SizedBox(height: 6),
                 Text(
-                  '${money(it.rate)}  x  ${it.qty}',
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.accent),
+                  showPrice ? '${money(it.rate)}  x  ${it.qty}' : 'Qty  ${it.qty}',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: showPrice ? AppColors.accent : AppColors.text,
+                  ),
                 ),
               ],
             ),
@@ -174,6 +184,8 @@ class _CartScreenState extends State<CartScreen> {
     );
   }
 
+  /// Minimal checkout: only Shop Name + City by default; Mobile and
+  /// Address appear behind a clean "+" expand button.
   Widget _customerForm() {
     return Container(
       padding: const EdgeInsets.all(16),
@@ -185,37 +197,52 @@ class _CartScreenState extends State<CartScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Customer Details', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const Text('Order Details', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
           const SizedBox(height: 14),
-          TextField(
-            controller: _name,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Customer Name *'),
-          ),
-          const SizedBox(height: 12),
           TextField(
             controller: _shop,
             textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Shop Name'),
+            decoration: const InputDecoration(labelText: 'Shop Name *'),
           ),
           const SizedBox(height: 12),
           TextField(
             controller: _city,
             textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'City'),
+            decoration: const InputDecoration(labelText: 'City Name'),
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _address,
-            textCapitalization: TextCapitalization.words,
-            maxLines: 2,
-            decoration: const InputDecoration(labelText: 'Address'),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _mobile,
-            keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(labelText: 'Mobile Number *', prefixIcon: Icon(Icons.call_outlined)),
+          if (_moreDetails) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _address,
+              textCapitalization: TextCapitalization.words,
+              maxLines: 2,
+              decoration: const InputDecoration(labelText: 'Address'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _mobile,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'Mobile Number', prefixIcon: Icon(Icons.call_outlined)),
+            ),
+          ],
+          const SizedBox(height: 14),
+          // Clean "+" expand toggle for the optional fields.
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.accent,
+                side: BorderSide(color: _moreDetails ? AppColors.border : AppColors.accent, width: 1.4),
+                minimumSize: const Size.fromHeight(48),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              onPressed: () => setState(() => _moreDetails = !_moreDetails),
+              icon: Icon(_moreDetails ? Icons.remove : Icons.add, size: 24),
+              label: Text(
+                _moreDetails ? 'Hide Mobile & Address' : 'Mobile & Address',
+                style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+              ),
+            ),
           ),
         ],
       ),

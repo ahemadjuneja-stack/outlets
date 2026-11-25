@@ -11,9 +11,13 @@ import 'state/auth_provider.dart';
 import 'state/cart_provider.dart';
 import 'state/catalog_provider.dart';
 import 'state/orders_provider.dart';
+import 'state/settings_provider.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Load local settings (e.g. Show Price - OFF by default) before the UI
+  // is built so no field flashes on screen.
+  await SettingsProvider.I.load();
   runApp(const OutletApp());
 }
 
@@ -53,6 +57,7 @@ class _OutletAppState extends State<OutletApp> {
         ChangeNotifierProvider(create: (_) => CatalogProvider()),
         ChangeNotifierProvider(create: (_) => CartProvider()),
         ChangeNotifierProvider(create: (_) => OrdersProvider()),
+        ChangeNotifierProvider.value(value: SettingsProvider.I),
       ],
       child: MaterialApp(
         title: 'OUTLET',

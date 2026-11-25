@@ -5,11 +5,15 @@ import 'package:provider/provider.dart';
 import '../../app_theme.dart';
 import '../../data/image_store.dart';
 import '../../state/catalog_provider.dart';
+import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
-/// Add a product: photo (copied into app private storage), rate, custom
-/// sizes and free-text variants. No color swatches - the vendor writes
-/// whatever variants apply (Cotton, Silk, Red, Plain...).
+/// Add a product: photo (copied into app private storage) and ONE flexible
+/// variants list - the vendor types ANY labels they want (MIX, A, B, C, D,
+/// 1kg, Black, White, Red, Blue...). Each label becomes a clean row with
+/// direct - / + cart controls in the catalog. The price box only appears
+/// when "Show Price" is turned ON in Settings (it is OFF by default -
+/// customers read the price from the photo itself).
 class AddProductScreen extends StatefulWidget {
   const AddProductScreen({super.key});
 
@@ -20,7 +24,6 @@ class AddProductScreen extends StatefulWidget {
 class _AddProductScreenState extends State<AddProductScreen> {
   final _name = TextEditingController();
   final _rate = TextEditingController();
-  final _sizes = TextEditingController();
   final _variants = TextEditingController();
 
   ImportedPhoto? _photo;
@@ -33,7 +36,6 @@ class _AddProductScreenState extends State<AddProductScreen> {
   void dispose() {
     _name.dispose();
     _rate.dispose();
-    _sizes.dispose();
     _variants.dispose();
     super.dispose();
   }
@@ -66,20 +68,23 @@ class _AddProductScreenState extends State<AddProductScreen> {
 
   Future<void> _save() async {
     final catalog = context.read<CatalogProvider>();
+    final showPrice = context.read<SettingsProvider>().showPrice;
     final name = _name.text.trim();
-    final rate = double.tryParse(_rate.text.trim());
+    final rate = showPrice ? double.tryParse(_rate.text.trim()) : 0.0;
 
     if (_photo == null) return _toast('Please add a product photo');
     if (name.isEmpty) return _toast('Please enter the product name');
-    if (rate == null || rate < 0) return _toast('Please enter a valid rate');
+    if (showPrice && (rate == null || rate < 0)) {
+      return _toast('Please enter a valid rate');
+    }
     if (_subcategoryId == null) return _toast('Please select category and subcategory');
 
     setState(() => _saving = true);
     await catalog.addProduct(
       subcategoryId: _subcategoryId!,
       name: name,
-      rate: rate,
-      sizes: _parseList(_sizes.text),
+      rate: rate ?? 0.0,
+      sizes: const [],
       variants: _parseList(_variants.text),
       photoPath: _photo!.relPath,
       photoBase64: _photo!.base64,
@@ -96,6 +101,7 @@ class _AddProductScreenState extends State<AddProductScreen> {
   @override
   Widget build(BuildContext context) {
     final catalog = context.watch<CatalogProvider>();
+    final showPrice = context.watch<SettingsProvider>().showPrice;
     final subs = _categoryId == null
         ? <SubcategoryView>[]
         : catalog
@@ -154,12 +160,17 @@ class _AddProductScreenState extends State<AddProductScreen> {
                   textCapitalization: TextCapitalization.words,
                   decoration: const InputDecoration(labelText: 'Product Name'),
                 ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _rate,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Rate / Price (\u20B9)', prefixIcon: Icon(Icons.currency_rupee)),
-                ),
+                if (showPrice) ...[
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: _rate,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Rate / Price (\u20B9)',
+                      prefixIcon: Icon(Icons.currency_rupee),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 // --- category / subcategory ---
                 Container(
@@ -213,22 +224,14 @@ class _AddProductScreenState extends State<AddProductScreen> {
                 ),
                 const SizedBox(height: 14),
                 TextField(
-                  controller: _sizes,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(
-                    labelText: 'Sizes (optional)',
-                    hintText: 'e.g.  S, M, L, XL  or  32, 34, 36',
-                    helperText: 'Separate with commas - shown exactly as you write them',
-                  ),
-                ),
-                const SizedBox(height: 14),
-                TextField(
                   controller: _variants,
                   textCapitalization: TextCapitalization.words,
                   decoration: const InputDecoration(
                     labelText: 'Variants (optional)',
-                    hintText: 'e.g.  Cotton, Silk, Red, Plain',
-                    helperText: 'Write any variants you want - shown exactly as you write them',
+                    hintText: 'e.g.  MIX, A, B, C  or  1kg, Black, White, Red',
+                    helperMaxLines: 2,
+                    helperText:
+                        'Type any labels you want - each becomes a row with - + cart controls',
                   ),
                 ),
                 const SizedBox(height: 24),

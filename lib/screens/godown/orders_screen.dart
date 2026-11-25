@@ -6,6 +6,7 @@ import '../../app_theme.dart';
 import '../../data/sync_service.dart';
 import '../../models.dart';
 import '../../state/orders_provider.dart';
+import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 import 'order_detail_screen.dart';
 
@@ -94,6 +95,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
   }
 
   Widget _tile(Order o) {
+    final showPrice = context.watch<SettingsProvider>().showPrice;
     final date = DateFormat('dd MMM yyyy').format(DateTime.fromMillisecondsSinceEpoch(o.createdAt));
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -134,7 +136,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '${o.itemsCount} items  •  ${money(o.total)}',
+                  showPrice ? '${o.itemsCount} items  •  ${money(o.total)}' : '${o.itemsCount} items',
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.accent),
                 ),
               ],

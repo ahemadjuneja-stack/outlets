@@ -7,6 +7,7 @@ import '../../app_theme.dart';
 import '../../data/local_db.dart';
 import '../../models.dart';
 import '../../state/orders_provider.dart';
+import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
 /// Full order view for packing: customer details, and every selected item
@@ -165,6 +166,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   }
 
   Widget _itemCard(OrderItem it) {
+    final showPrice = context.watch<SettingsProvider>().showPrice;
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       decoration: BoxDecoration(
@@ -188,22 +190,26 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               children: [
                 Text(it.name, maxLines: 2, overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                Text(
-                  [
-                    if (it.size.isNotEmpty) 'Size: ${it.size}',
-                    if (it.variant.isNotEmpty) 'Variant: ${it.variant}',
-                  ].join('  •  '),
-                  style: const TextStyle(fontSize: 15, color: AppColors.textDim),
-                ),
+                if (it.size.isNotEmpty || it.variant.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    [if (it.size.isNotEmpty) it.size, if (it.variant.isNotEmpty) it.variant].join('  •  '),
+                    style: const TextStyle(fontSize: 15, color: AppColors.textDim),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    Text('${money(it.rate)}  x  ${it.qty}',
-                        style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: AppColors.accent)),
+                    if (showPrice)
+                      Text('${money(it.rate)}  x  ${it.qty}',
+                          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: AppColors.accent))
+                    else
+                      Text('Qty  x  ${it.qty}',
+                          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
                     const Spacer(),
-                    Text(money(it.rate * it.qty),
-                        style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
+                    if (showPrice)
+                      Text(money(it.rate * it.qty),
+                          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
                   ],
                 ),
               ],
@@ -215,6 +221,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   }
 
   Widget _totalCard(Order o) {
+    final showPrice = context.watch<SettingsProvider>().showPrice;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
       decoration: BoxDecoration(
@@ -226,8 +233,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         children: [
           Text('${o.itemsCount} items', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           const Spacer(),
-          Text('Total  ${money(o.total)}',
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: AppColors.accent)),
+          if (showPrice)
+            Text('Total  ${money(o.total)}',
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: AppColors.accent)),
         ],
       ),
     );

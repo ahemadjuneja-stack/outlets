@@ -4,23 +4,22 @@ import 'package:provider/provider.dart';
 import '../../app_theme.dart';
 import '../../models.dart';
 import '../../state/cart_provider.dart';
+import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
-class _ProductSel {
-  String? size;
-  String? variant;
-  int qty = 1;
-
-  _ProductSel(Product p) {
-    if (p.sizes.isNotEmpty) size = p.sizes.first;
-    if (p.variants.isNotEmpty) variant = p.variants.first;
-  }
-}
+const double _kDoubleTapZoom = 2.6;
 
 /// Left-right swipe gallery of the product photos in a subcategory
-/// (dFolio style: clean photo view, no text clutter over the photo).
-/// Below the photo: rate, custom sizes, custom variants, quantity and a
-/// big Add to Cart button.
+/// (dFolio style: clean photo view, nothing covering the photo).
+///
+/// - The photo fits ANY aspect ratio inside its area (BoxFit.contain),
+///   never touching or overlapping the panel, borders or buttons.
+/// - Double-tap zooms into the photo; smooth horizontal swiping between
+///   photos.
+/// - Below the photo: ONE flexible variant list (labels the vendor typed -
+///   MIX, A, B, C, 1kg, Black, Red...). Every row has its own direct
+///   - / + controls which add, update or remove that exact variant in the
+///   Cart immediately. No separate Add to Cart button is needed.
 class ProductDetailScreen extends StatefulWidget {
   final List<Product> products;
   final int initialIndex;
@@ -40,7 +39,7 @@ class ProductDetailScreen extends StatefulWidget {
 class _ProductDetailScreenState extends State<ProductDetailScreen> {
   late final PageController _controller;
   int _index = 0;
-  final Map<String, _ProductSel> _sel = {};
+  final Map<int, TransformationController> _zoomControllers = {};
 
   @override
   void initState() {
@@ -52,32 +51,43 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
   @override
   void dispose() {
     _controller.dispose();
+    for (final c in _zoomControllers.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
-  _ProductSel _selFor(Product p) => _sel.putIfAbsent(p.id, () => _ProductSel(p));
+  /// All custom labels of a product in one clean list (old size labels and
+  /// free-text variants merged, duplicates removed, order kept).
+  List<String> _labelsOf(Product p) {
+    final seen = <String>{};
+    final labels = <String>[];
+    for (final l in [...p.sizes, ...p.variants]) {
+      if (l.isNotEmpty && seen.add(l)) labels.add(l);
+    }
+    return labels;
+  }
 
-  void _addToCart(Product p) {
-    final s = _selFor(p);
+  void _onPlus(Product p, String label) {
     context.read<CartProvider>().add(CartItem(
           productId: p.id,
           name: p.name,
           rate: p.rate,
-          size: p.sizes.isEmpty ? '' : (s.size ?? ''),
-          variant: p.variants.isEmpty ? '' : (s.variant ?? ''),
-          qty: s.qty,
+          size: '',
+          variant: label,
+          qty: 1,
           photoBase64: p.photoBase64,
         ));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('${p.name} added to cart')),
-    );
+  }
+
+  void _onMinus(Product p, String label) {
+    context.read<CartProvider>().decrementFor(p.id, label);
   }
 
   @override
   Widget build(BuildContext context) {
     final products = widget.products;
     final p = products[_index];
-    final s = _selFor(p);
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -91,51 +101,46 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
             child: PageView.builder(
               controller: _controller,
               itemCount: products.length,
-              onPageChanged: (i) => setState(() => _index = i),
+              onPageChanged: (i) {
+                // Reset the zoom of the page we are leaving.
+                _zoomControllers[_index]?.value = Matrix4.identity();
+                setState(() => _index = i);
+              },
               itemBuilder: (_, i) => _photoPage(products[i], i),
             ),
           ),
-          _panel(p, s),
+          _panel(p),
         ],
       ),
     );
   }
 
   Widget _photoPage(Product p, int i) {
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Container(
-          color: AppColors.photoBg,
-          child: Center(
-            child: SyncedImage(
-              photoPath: p.photoPath,
-              photoBase64: p.photoBase64,
-              fit: BoxFit.contain,
-            ),
+    final controller =
+        _zoomControllers.putIfAbsent(i, TransformationController.new);
+    return Container(
+      color: AppColors.photoBg,
+      // Clip so a zoomed/panned photo can never bleed onto other pages,
+      // the panel or the app borders.
+      child: ClipRect(
+        child: _ZoomableImage(
+          controller: controller,
+          child: SyncedImage(
+            photoPath: p.photoPath,
+            photoBase64: p.photoBase64,
+            // contain = ANY aspect ratio fits inside the area without
+            // touching the borders or the panel below.
+            fit: BoxFit.contain,
           ),
         ),
-        Positioned(
-          top: 12,
-          right: 16,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: AppColors.barOverlay,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.border, width: 1),
-            ),
-            child: Text(
-              '${i + 1} / ${widget.products.length}',
-              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textDim),
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  Widget _panel(Product p, _ProductSel s) {
+  Widget _panel(Product p) {
+    final showPrice = context.watch<SettingsProvider>().showPrice;
+    final labels = _labelsOf(p);
+
     return Container(
       decoration: const BoxDecoration(
         color: AppColors.surface,
@@ -161,96 +166,182 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                       style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Text(
-                    money(p.rate),
-                    style: const TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w900,
-                      color: AppColors.accent,
+                  if (showPrice) ...[
+                    const SizedBox(width: 12),
+                    Text(
+                      money(p.rate),
+                      style: const TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.accent,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
-              if (p.sizes.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                _chipRow('SIZE', p.sizes, s.size, (v) => setState(() => s.size = v)),
-              ],
-              if (p.variants.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                _chipRow('VARIANT', p.variants, s.variant, (v) => setState(() => s.variant = v)),
-              ],
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  QtyStepper(
-                    value: s.qty,
-                    onChanged: (q) => setState(() => s.qty = q),
+              const SizedBox(height: 14),
+              if (labels.isEmpty)
+                // Product without variants: one clean row so it can still
+                // be added to the cart directly.
+                _VariantRow(
+                  label: p.name,
+                  qty: context.watch<CartProvider>().qtyOf(p.id, ''),
+                  onPlus: () => _onPlus(p, ''),
+                  onMinus: () => _onMinus(p, ''),
+                )
+              else
+                for (final label in labels)
+                  _VariantRow(
+                    label: label,
+                    qty: context.watch<CartProvider>().qtyOf(p.id, label),
+                    onPlus: () => _onPlus(p, label),
+                    onMinus: () => _onMinus(p, label),
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: () => _addToCart(p),
-                      icon: const Icon(Icons.add_shopping_cart),
-                      label: const Text('Add to Cart'),
-                    ),
-                  ),
-                ],
-              ),
+              const SizedBox(height: 4),
             ],
           ),
         ),
       ),
     );
   }
+}
 
-  Widget _chipRow(
-    String label,
-    List<String> options,
-    String? current,
-    ValueChanged<String> onPick,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 1,
-            color: AppColors.textDim,
-          ),
+/// One flexible variant row: custom label on the left, direct - qty +
+/// cart controls on the right. Tapping + adds that exact variant to the
+/// cart immediately; tapping - reduces (and removes at 0). No separate
+/// Add to Cart button needed.
+class _VariantRow extends StatelessWidget {
+  final String label;
+  final int qty;
+  final VoidCallback onPlus;
+  final VoidCallback onMinus;
+
+  const _VariantRow({
+    required this.label,
+    required this.qty,
+    required this.onPlus,
+    required this.onMinus,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: AppColors.surface2,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: qty > 0 ? AppColors.accent : AppColors.border,
+          width: 1.3,
         ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            for (final o in options)
-              ChoiceChip(
-                label: Text(
-                  o,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: current == o ? FontWeight.w800 : FontWeight.w500,
-                    color: current == o ? AppColors.onAccent : AppColors.text,
-                  ),
-                ),
-                selected: current == o,
-                onSelected: (_) => onPick(o),
-                showCheckmark: false,
-                selectedColor: AppColors.accent,
-                backgroundColor: AppColors.surface2,
-                side: BorderSide(
-                  color: current == o ? AppColors.accent : AppColors.border,
-                  width: 1.2,
-                ),
-                labelPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(left: 14),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
               ),
-          ],
-        ),
-      ],
+            ),
+          ),
+          _ctrl(Icons.remove, onMinus),
+          SizedBox(
+            width: 44,
+            child: Text(
+              '$qty',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+                color: qty > 0 ? AppColors.accent : AppColors.textDim,
+              ),
+            ),
+          ),
+          _ctrl(Icons.add, onPlus),
+        ],
+      ),
+    );
+  }
+
+  Widget _ctrl(IconData icon, VoidCallback onTap) {
+    return SizedBox(
+      width: 52,
+      height: 48,
+      child: IconButton(
+        padding: EdgeInsets.zero,
+        onPressed: onTap,
+        icon: Icon(icon, size: 30, color: AppColors.accent),
+      ),
+    );
+  }
+}
+
+/// Photo that fits ANY aspect ratio and zooms on double-tap.
+/// While at 1x the pan/scale recognizers are disabled, so horizontal
+/// swiping between photos stays perfectly smooth; once zoomed in, the
+/// photo can be panned and pinched freely.
+class _ZoomableImage extends StatefulWidget {
+  final Widget child;
+  final TransformationController controller;
+
+  const _ZoomableImage({required this.child, required this.controller});
+
+  @override
+  State<_ZoomableImage> createState() => _ZoomableImageState();
+}
+
+class _ZoomableImageState extends State<_ZoomableImage> {
+  TapDownDetails? _lastDoubleTap;
+  bool _zoomed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncZoomState);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncZoomState);
+    super.dispose();
+  }
+
+  void _syncZoomState() {
+    final z = widget.controller.value.getMaxScaleOnAxis() > 1.01;
+    if (z != _zoomed && mounted) setState(() => _zoomed = z);
+  }
+
+  void _onDoubleTap() {
+    if (_zoomed) {
+      widget.controller.value = Matrix4.identity();
+      return;
+    }
+    final pos = _lastDoubleTap?.localPosition ?? Offset.zero;
+    final m = Matrix4.identity()
+      ..translate(-pos.dx * (_kDoubleTapZoom - 1), -pos.dy * (_kDoubleTapZoom - 1))
+      ..scale(_kDoubleTapZoom);
+    widget.controller.value = m;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InteractiveViewer(
+      transformationController: widget.controller,
+      minScale: 1.0,
+      maxScale: 5.0,
+      // Disabled at 1x so swipes flow to the PageView; enabled once zoomed.
+      panEnabled: _zoomed,
+      scaleEnabled: _zoomed,
+      child: GestureDetector(
+        onDoubleTapDown: (d) => _lastDoubleTap = d,
+        onDoubleTap: _onDoubleTap,
+        child: widget.child,
+      ),
     );
   }
 }
