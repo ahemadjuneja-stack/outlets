@@ -29,7 +29,7 @@ Offline-first mobile catalog, order-taking and godown/staff order-packing app bu
 | Multi-device | Same vendor account on vendor's phone and shop staff's phone - no staff code. Orders taken outside appear for staff to pack |
 | Subscription | `vendors/{uid}/account/main` with `isActive`, `expiryDate`, `maxDevices`, `plan` - ready for future Razorpay |
 | Settings | **Show Price** toggle (OFF by default): when OFF, no price box while adding products and no prices in the product view, cart or orders - customers read prices from the photos |
-| OTA updates | Reads `app_config/version` from Firestore and installs new APKs in-app; local DB and private images survive |
+| OTA updates | **Fully automatic**: every push to main -> CI builds + GitHub Release -> the app checks by itself (on start, every ~12 min, on app resume) via the GitHub Releases API, silently pre-downloads the APK and shows an Install prompt; local DB and private images survive. Firestore `app_config/version` stays as a manual fallback |
 
 ## Project structure
 

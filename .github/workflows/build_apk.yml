@@ -77,18 +77,10 @@ jobs:
           body: |
             OUTLET v${{ steps.ver.outputs.version }} - build number ${{ steps.ver.outputs.build }}
 
-            OTA note: after this release, update the Firestore document
-            `app_config/version` like this (use the raw download URL of the
-            APK asset below):
-
-            - latestVersionCode: ${{ steps.ver.outputs.build }}
-            - latestVersionName: "${{ steps.ver.outputs.version }}"
-            - apkDownloadUrl: <raw URL of app-release.apk>
-            - forceUpdate: false
-            - releaseNotes: "What is new in this version..."
-
-            Users will get the in-app update prompt automatically. Data and
-            photos are kept - no uninstall needed.
+            Automatic OTA: the app checks this release by itself (on start,
+            every ~12 minutes and on app resume) and pre-downloads the APK.
+            Users just tap Install - data and photos are kept, no uninstall
+            needed, nothing to configure manually.
           files: build/app/outputs/flutter-apk/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

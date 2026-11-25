@@ -25,17 +25,71 @@ class AppUpdate {
   });
 }
 
-/// In-App OTA update.
+/// In-App OTA update - fully automatic, no manual step anywhere.
 ///
-/// Reads `app_config/version` in Firestore:
-///   latestVersionCode, latestVersionName, apkDownloadUrl,
-///   forceUpdate, releaseNotes
+/// Pipeline: `git push` -> GitHub Actions builds the APK -> GitHub Release
+/// -> this service checks the GitHub Releases API and the app updates
+/// itself in place (data, orders and photos are never touched).
 ///
-/// If latestVersionCode > installed build number it offers a download;
-/// the APK installs on top of the existing app so the local database and
-/// private images are never lost.
+/// Sources (in order):
+///   1. GitHub Releases API (automatic - CI publishes on every push)
+///      https://api.github.com/repos/ahemadjuneja-stack/outlets/releases/latest
+///   2. Firestore `app_config/version` (manual fallback)
+///
+/// Checks happen automatically: on app start, every ~12 minutes while the
+/// app is open, and every time the app comes back from the background
+/// (Blinkit/WhatsApp-style silent delivery). The APK is pre-downloaded
+/// quietly in the background, so the user usually just taps Install.
 class UpdateService {
+  static const String _ghLatest =
+      'https://api.github.com/repos/ahemadjuneja-stack/outlets/releases/latest';
+
+  /// Guards so we never stack two update dialogs / two downloads.
+  static bool _busy = false;
+
+  static String _apkPath(String docsPath, AppUpdate u) =>
+      '$docsPath/updates/outlet-${u.versionCode}.apk';
+
   static Future<AppUpdate?> fetchLatest() async {
+    // 1) GitHub Releases - the automatic path (CI creates a release on
+    //    every push to main, so this is always current).
+    try {
+      final r = await Dio().get(
+        _ghLatest,
+        options: Options(
+          headers: {'Accept': 'application/vnd.github+json'},
+          receiveTimeout: const Duration(seconds: 20),
+        ),
+      );
+      if (r.statusCode == 200 && r.data is Map) {
+        final d = r.data as Map;
+        final tag = (d['tag_name'] ?? '').toString();
+        final build =
+            int.tryParse(RegExp(r'build(\d+)').firstMatch(tag)?.group(1) ?? '');
+        final assets = (d['assets'] as List?) ?? const [];
+        String apk = '';
+        for (final a in assets) {
+          if ((a['name'] ?? '').toString().endsWith('.apk')) {
+            apk = (a['browser_download_url'] ?? '').toString();
+            break;
+          }
+        }
+        if (build != null && build > 0 && apk.isNotEmpty) {
+          var notes = (d['body'] ?? '').toString();
+          final cut = notes.indexOf('OTA note:');
+          if (cut >= 0) notes = notes.substring(0, cut).trim();
+          return AppUpdate(
+            versionCode: build,
+            versionName: (d['name'] ?? tag).toString(),
+            apkUrl: apk,
+            forceUpdate: false,
+            releaseNotes: notes,
+          );
+        }
+      }
+    } catch (_) {}
+
+    // 2) Firestore fallback (manual config, kept for compatibility).
     try {
       final snap = await FirebaseFirestore.instance
           .doc('app_config/version')
@@ -65,18 +119,71 @@ class UpdateService {
     if (latest.versionCode > installed) return latest;
     return null;
   }
+
+  /// Silently downloads the APK into the app documents folder.
+  /// Returns the local path on success (null on any failure - the dialog
+  /// will then offer a normal download instead).
+  static Future<String?> preDownload(AppUpdate u) async {
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory('${docs.path}/updates');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final savePath = _apkPath(docs.path, u);
+      final f = File(savePath);
+      if (await f.exists() && await f.length() > 1000) return savePath;
+      // Clean older APKs so storage never piles up.
+      final old = dir.listSync().whereType<File>().toList();
+      await Dio().download(u.apkUrl, savePath);
+      for (final o in old) {
+        if (o.path != savePath) {
+          try {
+            await o.delete();
+          } catch (_) {}
+        }
+      }
+      return savePath;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Whether the APK for this update has already been pre-downloaded.
+  static Future<bool> isReadyOffline(AppUpdate u) async {
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final f = File(_apkPath(docs.path, u));
+      return await f.exists() && await f.length() > 1000;
+    } catch (_) {
+      return false;
+    }
+  }
 }
 
-Future<void> checkForUpdateAndPrompt(BuildContext context) async {
-  final update = await UpdateService.hasNewer();
-  if (update == null) return;
-  if (!context.mounted) return;
-  await showDialog(
-    context: context,
-    barrierDismissible: !update.forceUpdate,
-    builder: (_) => _UpdateDialog(update: update),
-  );
+/// Automatic (background) check: looks for a newer build, silently
+/// pre-downloads the APK, then shows a ready-to-install prompt.
+/// Called on app start, periodically and on app resume - safe to call
+/// repeatedly, it never stacks dialogs.
+Future<void> backgroundUpdateCheck(BuildContext context) async {
+  if (UpdateService._busy) return;
+  UpdateService._busy = true;
+  try {
+    final update = await UpdateService.hasNewer();
+    if (update == null) return;
+    await UpdateService.preDownload(update); // silent, ignore failures
+    if (!context.mounted) return;
+    await showDialog(
+      context: context,
+      barrierDismissible: !update.forceUpdate,
+      builder: (_) => _UpdateDialog(update: update),
+    );
+  } finally {
+    UpdateService._busy = false;
+  }
 }
+
+/// Manual check from the Godown menu - same flow, same dialog.
+Future<void> checkForUpdateAndPrompt(BuildContext context) =>
+    backgroundUpdateCheck(context);
 
 class _UpdateDialog extends StatefulWidget {
   final AppUpdate update;
@@ -87,30 +194,41 @@ class _UpdateDialog extends StatefulWidget {
 }
 
 class _UpdateDialogState extends State<_UpdateDialog> {
-  bool _downloading = false;
+  bool _busy = false;
   double? _progress;
   String? _error;
+  bool _preDownloaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    UpdateService.isReadyOffline(widget.update).then((v) {
+      if (mounted) setState(() => _preDownloaded = v);
+    });
+  }
 
   Future<void> _downloadAndInstall() async {
     setState(() {
-      _downloading = true;
+      _busy = true;
       _error = null;
-      _progress = null;
+      if (_preDownloaded) _progress = 1.0;
     });
     try {
       final docs = await getApplicationDocumentsDirectory();
       final dir = Directory('${docs.path}/updates');
       if (!await dir.exists()) await dir.create(recursive: true);
-      final savePath = '${dir.path}/outlet-${widget.update.versionName}.apk';
-      await Dio().download(
-        widget.update.apkUrl,
-        savePath,
-        onReceiveProgress: (received, total) {
-          if (total > 0 && mounted) {
-            setState(() => _progress = received / total);
-          }
-        },
-      );
+      final savePath = '${dir.path}/outlet-${widget.update.versionCode}.apk';
+      if (!_preDownloaded) {
+        await Dio().download(
+          widget.update.apkUrl,
+          savePath,
+          onReceiveProgress: (received, total) {
+            if (total > 0 && mounted) {
+              setState(() => _progress = received / total);
+            }
+          },
+        );
+      }
       final result = await OpenFilex.open(savePath);
       if (result.type != ResultType.done && mounted) {
         setState(() => _error = result.message);
@@ -118,7 +236,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     } catch (e) {
       if (mounted) setState(() => _error = 'Download failed. Check internet and try again.');
     } finally {
-      if (mounted) setState(() => _downloading = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -145,7 +263,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
               'Your data, orders and photos stay safe - no uninstall needed.',
               style: TextStyle(color: AppColors.textDim, fontSize: 13.5),
             ),
-            if (_downloading) ...[
+            if (_busy) ...[
               const SizedBox(height: 16),
               LinearProgressIndicator(
                 value: _progress,
@@ -154,7 +272,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
               ),
               const SizedBox(height: 6),
               Text(
-                _progress == null ? 'Starting download...' : 'Downloading ${( _progress! * 100).toStringAsFixed(0)}%',
+                _progress == null
+                    ? 'Starting download...'
+                    : 'Downloading ${(_progress! * 100).toStringAsFixed(0)}%',
                 style: const TextStyle(fontSize: 13.5, color: AppColors.textDim),
               ),
             ],
@@ -165,14 +285,18 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           ],
         ),
         actions: [
-          if (!u.forceUpdate && !_downloading)
+          if (!u.forceUpdate && !_busy)
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('Later'),
             ),
           FilledButton(
-            onPressed: _downloading ? null : _downloadAndInstall,
-            child: Text(_downloading ? 'Downloading...' : 'Download & Install'),
+            onPressed: _busy ? null : _downloadAndInstall,
+            child: Text(_busy
+                ? 'Downloading...'
+                : _preDownloaded
+                    ? 'Install Now'
+                    : 'Download & Install'),
           ),
         ],
       ),

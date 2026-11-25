@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -24,13 +25,41 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _tab = 0;
+  Timer? _otaTimer;
+  bool _wasBackground = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _boot());
+    // Blinkit/WhatsApp-style OTA: keep checking while the app is open.
+    _otaTimer = Timer.periodic(const Duration(minutes: 12), (_) => _otaCheck());
+  }
+
+  @override
+  void dispose() {
+    _otaTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Check for a new version every time the user comes back to the app.
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _wasBackground = true;
+    } else if (state == AppLifecycleState.resumed && _wasBackground) {
+      _wasBackground = false;
+      _otaCheck();
+    }
+  }
+
+  void _otaCheck() {
+    if (!mounted) return;
+    backgroundUpdateCheck(context);
   }
 
   Future<void> _boot() async {
@@ -45,7 +74,8 @@ class _HomeShellState extends State<HomeShell> {
     _registerDevice(uid);
     await Future.delayed(const Duration(seconds: 3));
     if (!mounted) return;
-    await checkForUpdateAndPrompt(context);
+    // First OTA check of this session (silent pre-download + prompt).
+    backgroundUpdateCheck(context);
   }
 
   void _reloadAll() {
