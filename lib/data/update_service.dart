@@ -257,7 +257,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       final result = await OpenFilex.open(savePath);
       if (result.type != ResultType.done && mounted) {
         setState(() => _error =
-            '${result.message}\n\nIf Android says "Can't install app", uninstall the old OUTLET once and install this update - after that, every future update installs directly over the app (login and data stay safe).');
+            "${result.message}\n\nIf Android says the app can't be installed, uninstall the old OUTLET once and install this update - after that, every future update installs directly over the app (login and data stay safe).");
       }
     } catch (e) {
       if (mounted) setState(() => _error = 'Download failed. Check internet and try again.');
