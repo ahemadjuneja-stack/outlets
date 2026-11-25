@@ -10,13 +10,18 @@ import '../models.dart';
 /// Orders are written locally first (offline-safe), then pushed to
 /// Firestore with a full snapshot of every item: photo, name, rate, size,
 /// variant and quantity - so shop staff can pack from the photos even if
-/// the product was edited meanwhile.
+/// the product was edited or deleted afterwards. Order history is kept
+/// for 1 month (older orders are purged locally).
 class OrdersProvider extends ChangeNotifier {
   List<Order> orders = [];
 
   int get newCount => orders.where((o) => o.status == 'new').length;
 
+  /// Orders waiting to be packed (shown as the red badge count).
+  int get pendingCount => newCount;
+
   Future<void> reload() async {
+    await LocalDb.I.purgeOldOrders();
     orders = await LocalDb.I.allOrders();
     notifyListeners();
   }
@@ -33,6 +38,7 @@ class OrdersProvider extends ChangeNotifier {
     required String city,
     required String address,
     required String mobile,
+    required String note,
     required List<CartItem> cartItems,
   }) async {
     final id = _orderNumber();
@@ -45,6 +51,7 @@ class OrdersProvider extends ChangeNotifier {
       city: city.trim(),
       address: address.trim(),
       mobile: mobile.trim(),
+      note: note.trim(),
       status: 'new',
       total: total,
       itemsCount: cartItems.length,
@@ -72,6 +79,14 @@ class OrdersProvider extends ChangeNotifier {
 
   Future<void> markPacked(String orderId) async {
     await LocalDb.I.updateOrderStatus(orderId, 'packed');
+    await reload();
+    SyncService.I.schedule();
+  }
+
+  /// Deletes one item from an order (e.g. it is out of stock). Totals and
+  /// the item count stay consistent and the change syncs to every device.
+  Future<void> deleteOrderItem(String orderId, int itemId) async {
+    await LocalDb.I.deleteOrderItem(orderId, itemId);
     await reload();
     SyncService.I.schedule();
   }

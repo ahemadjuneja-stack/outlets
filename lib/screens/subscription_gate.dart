@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app_theme.dart';
+import '../data/razorpay_service.dart';
 import '../state/auth_provider.dart';
 
 /// Checks vendors/{uid}/account/main. If the subscription is inactive or
@@ -119,6 +120,26 @@ class _BlockedView extends StatelessWidget {
                   style: TextStyle(fontSize: 15.5, color: AppColors.textDim, height: 1.5),
                 ),
                 const SizedBox(height: 30),
+                // Razorpay subscription checkout - appears automatically
+                // once real credentials are set in RazorpayService.
+                if (RazorpayService.isConfigured) ...[
+                  FilledButton.icon(
+                    onPressed: () {
+                      final uid = auth.uid;
+                      if (uid == null) return;
+                      RazorpayService.openSubscription(
+                        uid: uid,
+                        onSuccess: onRetry,
+                        onError: (m) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+                        },
+                      );
+                    },
+                    icon: const Icon(Icons.workspace_premium_outlined, size: 26),
+                    label: const Text('Renew Online (Razorpay)'),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 FilledButton(
                   onPressed: () => onRetry(),
                   child: const Text('Check Again'),

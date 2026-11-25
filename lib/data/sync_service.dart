@@ -146,9 +146,11 @@ class SyncService extends ChangeNotifier {
       prefs,
     );
 
-    // Orders (with their item snapshots incl. photos).
+    // Orders (with their item snapshots incl. photos). Orders older than
+    // 1 month are not pulled anymore - history is retained for a month.
     try {
       final last = prefs.getInt('lastPull_orders') ?? 0;
+      final historyCutoff = DateTime.now().millisecondsSinceEpoch - 31 * 24 * 3600 * 1000;
       final snap = await fs
           .collection('$base/orders')
           .where('updatedAt', isGreaterThan: last)
@@ -158,6 +160,8 @@ class SyncService extends ChangeNotifier {
         final data = d.data();
         final upd = ((data['updatedAt'] as num?) ?? 0).toInt();
         if (upd > maxUpd) maxUpd = upd;
+        final created = ((data['createdAt'] as num?) ?? 0).toInt();
+        if (created < historyCutoff) continue; // older than 1 month
         final itemsSnap = await d.reference.collection('items').get();
         final items = itemsSnap.docs.map((it) => _orderItemDocToLocal(it.data())).toList();
         await LocalDb.I.upsertOrderRemote(_orderDocToLocal(d.id, data), items);
@@ -222,6 +226,8 @@ class SyncService extends ChangeNotifier {
         'rate': ((d['rate'] as num?) ?? 0).toDouble(),
         'sizes': jsonEncode(_stringList(d['sizes'])),
         'variants': jsonEncode(_stringList(d['variants'])),
+        'variant_qty': jsonEncode(_intMapFromRemote(d['variantQty'])),
+        'stockout_variants': jsonEncode(_stringList(d['stockOutVariants'])),
         'photo_path': null,
         'photo_base64': d['photoBase64'] as String?,
         'stock_out': d['stockOut'] == true ? 1 : 0,
@@ -236,6 +242,7 @@ class SyncService extends ChangeNotifier {
         'city': (d['city'] ?? '') as String,
         'address': (d['address'] ?? '') as String,
         'mobile': (d['mobile'] ?? '') as String,
+        'note': (d['note'] ?? '') as String,
         'status': (d['status'] ?? 'new') as String,
         'total': ((d['total'] as num?) ?? 0).toDouble(),
         'items_count': ((d['itemsCount'] as num?) ?? 0).toInt(),
@@ -256,5 +263,15 @@ class SyncService extends ChangeNotifier {
   List<String> _stringList(dynamic v) {
     if (v is List) return v.map((e) => e.toString()).toList();
     return const [];
+  }
+
+  Map<String, int> _intMapFromRemote(dynamic v) {
+    if (v is Map) {
+      return v.map((k, val) {
+        final q = val is num ? val.toInt() : 1;
+        return MapEntry(k.toString(), q < 1 ? 1 : q);
+      });
+    }
+    return const {};
   }
 }

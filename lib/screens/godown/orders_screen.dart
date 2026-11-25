@@ -11,7 +11,9 @@ import '../../widgets/common.dart';
 import 'order_detail_screen.dart';
 
 /// Customer Orders list for shop staff: Date, Customer Name, Shop Name and
-/// City. Tap an order to open the full packing view with product photos.
+/// City. The filter defaults to "Pending"; completed orders move to
+/// "Done". Tap an order to open the full packing view with product
+/// photos (swipeable), customer notes and per-item stock tools.
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
 
@@ -20,7 +22,7 @@ class OrdersScreen extends StatefulWidget {
 }
 
 class _OrdersScreenState extends State<OrdersScreen> {
-  String _filter = 'all'; // all | new | packed
+  String _filter = 'new'; // new (Pending) | packed (Done) | all
 
   @override
   Widget build(BuildContext context) {
@@ -37,11 +39,11 @@ class _OrdersScreenState extends State<OrdersScreen> {
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
             child: Row(
               children: [
+                _chip('Pending', 'new', orders.where((o) => !o.isPacked).length),
+                const SizedBox(width: 10),
+                _chip('Done', 'packed', orders.where((o) => o.isPacked).length),
+                const SizedBox(width: 10),
                 _chip('All', 'all', orders.length),
-                const SizedBox(width: 10),
-                _chip('New', 'new', orders.where((o) => !o.isPacked).length),
-                const SizedBox(width: 10),
-                _chip('Packed', 'packed', orders.where((o) => o.isPacked).length),
               ],
             ),
           ),
@@ -134,6 +136,24 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   ].join('  •  '),
                   style: const TextStyle(fontSize: 15, color: AppColors.textDim),
                 ),
+                if (o.note.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.sticky_note_2_outlined, size: 17, color: AppColors.accent),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          o.note,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.35),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Text(
                   showPrice ? '${o.itemsCount} items  •  ${money(o.total)}' : '${o.itemsCount} items',

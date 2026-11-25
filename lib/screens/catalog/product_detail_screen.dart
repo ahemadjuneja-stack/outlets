@@ -8,6 +8,7 @@ import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
 const double _kDoubleTapZoom = 2.6;
+const Duration _kZoomDuration = Duration(milliseconds: 220);
 
 /// Left-right swipe gallery of the product photos in a subcategory
 /// (dFolio style: clean photo view, nothing covering the photo).
@@ -69,13 +70,18 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
   }
 
   void _onPlus(Product p, String label) {
+    final cart = context.read<CartProvider>();
+    // Default (minimum) quantity: the FIRST "+" tap adds the whole default
+    // quantity at once (e.g. 3 pieces); afterwards "+" / "-" step by 1.
+    final current = cart.qtyOf(p.id, label);
+    final step = current == 0 ? p.defaultQtyOf(label) : 1;
     context.read<CartProvider>().add(CartItem(
           productId: p.id,
           name: p.name,
           rate: p.rate,
           size: '',
           variant: label,
-          qty: 1,
+          qty: step,
           photoBase64: p.photoBase64,
         ));
   }
@@ -194,6 +200,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                   _VariantRow(
                     label: label,
                     qty: context.watch<CartProvider>().qtyOf(p.id, label),
+                    outOfStock: p.variantStockOut(label),
                     onPlus: () => _onPlus(p, label),
                     onMinus: () => _onMinus(p, label),
                   ),
@@ -207,12 +214,14 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
 }
 
 /// One flexible variant row: custom label on the left, direct - qty +
-/// cart controls on the right. Tapping + adds that exact variant to the
-/// cart immediately; tapping - reduces (and removes at 0). No separate
-/// Add to Cart button needed.
+/// cart controls on the right. Tapping + adds the default quantity of
+/// that exact variant to the cart immediately (then steps of 1); tapping -
+/// reduces (and removes at 0). A variant marked out of stock shows a red
+/// "Out of Stock" chip instead of the controls.
 class _VariantRow extends StatelessWidget {
   final String label;
   final int qty;
+  final bool outOfStock;
   final VoidCallback onPlus;
   final VoidCallback onMinus;
 
@@ -221,6 +230,7 @@ class _VariantRow extends StatelessWidget {
     required this.qty,
     required this.onPlus,
     required this.onMinus,
+    this.outOfStock = false,
   });
 
   @override
@@ -231,7 +241,11 @@ class _VariantRow extends StatelessWidget {
         color: AppColors.surface2,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: qty > 0 ? AppColors.accent : AppColors.border,
+          color: outOfStock
+              ? AppColors.danger
+              : qty > 0
+                  ? AppColors.accent
+                  : AppColors.border,
           width: 1.3,
         ),
       ),
@@ -245,24 +259,45 @@ class _VariantRow extends StatelessWidget {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
+                style: TextStyle(
+                  fontSize: 17.5,
+                  fontWeight: FontWeight.w700,
+                  color: outOfStock ? AppColors.danger : AppColors.text,
+                ),
               ),
             ),
           ),
-          _ctrl(Icons.remove, onMinus),
-          SizedBox(
-            width: 44,
-            child: Text(
-              '$qty',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.w800,
-                color: qty > 0 ? AppColors.accent : AppColors.textDim,
+          if (outOfStock)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: AppColors.danger,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: const Text(
+                  'Out of Stock',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.black),
+                ),
+              ),
+            )
+          else ...[
+            _ctrl(Icons.remove, onMinus),
+            SizedBox(
+              width: 44,
+              child: Text(
+                '$qty',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                  color: qty > 0 ? AppColors.accent : AppColors.textDim,
+                ),
               ),
             ),
-          ),
-          _ctrl(Icons.add, onPlus),
+            _ctrl(Icons.add, onPlus),
+          ],
         ],
       ),
     );
@@ -281,10 +316,11 @@ class _VariantRow extends StatelessWidget {
   }
 }
 
-/// Photo that fits ANY aspect ratio and zooms on double-tap.
-/// While at 1x the pan/scale recognizers are disabled, so horizontal
-/// swiping between photos stays perfectly smooth; once zoomed in, the
-/// photo can be panned and pinched freely.
+/// Photo that fits ANY aspect ratio (BoxFit.contain, never clipped or
+/// overlapped) with SMOOTH animated double-tap zoom and pinch-to-zoom.
+/// Pinch works at any scale; while at exactly 1x the pan recognizers stay
+/// disabled so horizontal swiping between photos remains perfectly smooth,
+/// and once zoomed in the photo can be panned and pinched freely.
 class _ZoomableImage extends StatefulWidget {
   final Widget child;
   final TransformationController controller;
@@ -295,9 +331,11 @@ class _ZoomableImage extends StatefulWidget {
   State<_ZoomableImage> createState() => _ZoomableImageState();
 }
 
-class _ZoomableImageState extends State<_ZoomableImage> {
+class _ZoomableImageState extends State<_ZoomableImage>
+    with SingleTickerProviderStateMixin {
   TapDownDetails? _lastDoubleTap;
   bool _zoomed = false;
+  AnimationController? _anim;
 
   @override
   void initState() {
@@ -307,6 +345,7 @@ class _ZoomableImageState extends State<_ZoomableImage> {
 
   @override
   void dispose() {
+    _anim?.dispose();
     widget.controller.removeListener(_syncZoomState);
     super.dispose();
   }
@@ -316,16 +355,35 @@ class _ZoomableImageState extends State<_ZoomableImage> {
     if (z != _zoomed && mounted) setState(() => _zoomed = z);
   }
 
+  Matrix4 _matrixFor(Offset pos, double scale) => Matrix4.identity()
+    ..translate(-pos.dx * (scale - 1), -pos.dy * (scale - 1))
+    ..scale(scale);
+
+  /// Smoothly animates between two zoom matrices (double-tap in/out) by
+  /// interpolating the matrix entries with an ease-out curve.
+  void _animateTo(Matrix4 target) {
+    _anim?.dispose();
+    final begin = widget.controller.value.clone();
+    final from = begin.storage;
+    final to = target.storage;
+    final controller = AnimationController(vsync: this, duration: _kZoomDuration);
+    _anim = controller;
+    controller.addListener(() {
+      if (!mounted) return;
+      final t = Curves.easeOutCubic.transform(controller.value);
+      final m = List<double>.generate(16, (i) => from[i] + (to[i] - from[i]) * t);
+      widget.controller.value = Matrix4.fromList(m);
+    });
+    controller.forward();
+  }
+
   void _onDoubleTap() {
     if (_zoomed) {
-      widget.controller.value = Matrix4.identity();
+      _animateTo(Matrix4.identity());
       return;
     }
     final pos = _lastDoubleTap?.localPosition ?? Offset.zero;
-    final m = Matrix4.identity()
-      ..translate(-pos.dx * (_kDoubleTapZoom - 1), -pos.dy * (_kDoubleTapZoom - 1))
-      ..scale(_kDoubleTapZoom);
-    widget.controller.value = m;
+    _animateTo(_matrixFor(pos, _kDoubleTapZoom));
   }
 
   @override
@@ -334,9 +392,11 @@ class _ZoomableImageState extends State<_ZoomableImage> {
       transformationController: widget.controller,
       minScale: 1.0,
       maxScale: 5.0,
-      // Disabled at 1x so swipes flow to the PageView; enabled once zoomed.
+      // Pan disabled at 1x so single-finger swipes flow to the PageView;
+      // pinch-to-zoom is always enabled.
       panEnabled: _zoomed,
-      scaleEnabled: _zoomed,
+      scaleEnabled: true,
+      onInteractionStart: (_) => _anim?.stop(),
       child: GestureDetector(
         onDoubleTapDown: (d) => _lastDoubleTap = d,
         onDoubleTap: _onDoubleTap,

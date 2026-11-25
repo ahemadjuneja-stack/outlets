@@ -8,12 +8,15 @@ import '../../state/catalog_provider.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
-/// Add a product: photo (copied into app private storage) and ONE flexible
-/// variants list - the vendor types ANY labels they want (MIX, A, B, C, D,
-/// 1kg, Black, White, Red, Blue...). Each label becomes a clean row with
-/// direct - / + cart controls in the catalog. The price box only appears
-/// when "Show Price" is turned ON in Settings (it is OFF by default -
-/// customers read the price from the photo itself).
+/// Add a product: photo (copied into app private storage) and flexible
+/// VARIANT BOXES. There is no product-name box - the name is generated
+/// automatically from the variant labels (or the subcategory). Each box
+/// holds ANY label the vendor wants (MIX, A, B, C, 1kg, Black, Red...) plus
+/// a default quantity at the end of the box: when the default is set to 3,
+/// the first "+" tap in the catalog adds 3 pieces immediately. The "+ Add
+/// Variant" button appends another box so the same image can carry multiple
+/// variants (e.g. Red and Black), each with its own quantity. The price box
+/// only appears when "Show Price" is ON in Settings.
 class AddProductScreen extends StatefulWidget {
   const AddProductScreen({super.key});
 
@@ -21,10 +24,16 @@ class AddProductScreen extends StatefulWidget {
   State<AddProductScreen> createState() => _AddProductScreenState();
 }
 
+/// One variant box: free label + default quantity.
+class _VariantBox {
+  final TextEditingController label = TextEditingController();
+  int qty = 1;
+  void dispose() => label.dispose();
+}
+
 class _AddProductScreenState extends State<AddProductScreen> {
-  final _name = TextEditingController();
   final _rate = TextEditingController();
-  final _variants = TextEditingController();
+  final List<_VariantBox> _boxes = [_VariantBox()];
 
   ImportedPhoto? _photo;
   bool _picking = false;
@@ -34,9 +43,10 @@ class _AddProductScreenState extends State<AddProductScreen> {
 
   @override
   void dispose() {
-    _name.dispose();
     _rate.dispose();
-    _variants.dispose();
+    for (final b in _boxes) {
+      b.dispose();
+    }
     super.dispose();
   }
 
@@ -46,7 +56,7 @@ class _AddProductScreenState extends State<AddProductScreen> {
     try {
       final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
       if (picked != null) {
-        final imported = await ImageStore.import(picked.path, maxEdge: 900, quality: 72);
+        final imported = await ImageStore.import(picked.path);
         setState(() => _photo = imported);
       }
     } catch (_) {
@@ -60,24 +70,43 @@ class _AddProductScreenState extends State<AddProductScreen> {
     }
   }
 
-  List<String> _parseList(String text) => text
-      .split(RegExp(r'[,;\n]'))
-      .map((e) => e.trim())
+  List<String> _labels() => _boxes
+      .map((b) => b.label.text.trim())
       .where((e) => e.isNotEmpty)
       .toList();
+
+  /// No name box: the product name comes from the variant labels, or from
+  /// the subcategory + running number when no labels are typed.
+  String _autoName(CatalogProvider catalog) {
+    final labels = _labels();
+    final subName = catalog.subcategoryName(_subcategoryId ?? '');
+    if (labels.isNotEmpty) {
+      final joined = labels.join(' • ');
+      return joined.length > 40 ? '${labels.take(3).join(' • ')}...' : joined;
+    }
+    final count =
+        catalog.products.where((p) => p.subcategoryId == _subcategoryId).length;
+    return subName.isEmpty ? 'Product ${count + 1}' : '$subName ${count + 1}';
+  }
 
   Future<void> _save() async {
     final catalog = context.read<CatalogProvider>();
     final showPrice = context.read<SettingsProvider>().showPrice;
-    final name = _name.text.trim();
     final rate = showPrice ? double.tryParse(_rate.text.trim()) : 0.0;
 
     if (_photo == null) return _toast('Please add a product photo');
-    if (name.isEmpty) return _toast('Please enter the product name');
     if (showPrice && (rate == null || rate < 0)) {
       return _toast('Please enter a valid rate');
     }
     if (_subcategoryId == null) return _toast('Please select category and subcategory');
+
+    final labels = _labels();
+    final qtyMap = <String, int>{};
+    for (final b in _boxes) {
+      final l = b.label.text.trim();
+      if (l.isNotEmpty && b.qty >= 1) qtyMap[l] = b.qty;
+    }
+    final name = _autoName(catalog);
 
     setState(() => _saving = true);
     await catalog.addProduct(
@@ -85,7 +114,8 @@ class _AddProductScreenState extends State<AddProductScreen> {
       name: name,
       rate: rate ?? 0.0,
       sizes: const [],
-      variants: _parseList(_variants.text),
+      variants: labels,
+      variantQty: qtyMap,
       photoPath: _photo!.relPath,
       photoBase64: _photo!.base64,
     );
@@ -154,14 +184,8 @@ class _AddProductScreenState extends State<AddProductScreen> {
                               ),
                   ),
                 ),
-                const SizedBox(height: 18),
-                TextField(
-                  controller: _name,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(labelText: 'Product Name'),
-                ),
                 if (showPrice) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 18),
                   TextField(
                     controller: _rate,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -171,7 +195,7 @@ class _AddProductScreenState extends State<AddProductScreen> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 14),
+                const SizedBox(height: 18),
                 // --- category / subcategory ---
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -222,17 +246,31 @@ class _AddProductScreenState extends State<AddProductScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _variants,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(
-                    labelText: 'Variants (optional)',
-                    hintText: 'e.g.  MIX, A, B, C  or  1kg, Black, White, Red',
-                    helperMaxLines: 2,
-                    helperText:
-                        'Type any labels you want - each becomes a row with - + cart controls',
+                const SizedBox(height: 20),
+                // --- variant boxes ---
+                Text(
+                  'Variant Boxes',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'One box per variant of this photo. Qty sets how many pieces\none "+" tap adds in the catalog.',
+                  style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                for (var i = 0; i < _boxes.length; i++) _variantBox(i),
+                const SizedBox(height: 12),
+                // "+" adds another variant box for the same image.
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.accent,
+                    side: const BorderSide(color: AppColors.accent, width: 1.4),
+                    minimumSize: const Size.fromHeight(50),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
+                  onPressed: () => setState(() => _boxes.add(_VariantBox())),
+                  icon: const Icon(Icons.add, size: 26),
+                  label: const Text('Add Variant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 ),
                 const SizedBox(height: 24),
                 FilledButton(
@@ -248,6 +286,73 @@ class _AddProductScreenState extends State<AddProductScreen> {
                 const SizedBox(height: 30),
               ],
             ),
+    );
+  }
+
+  /// One variant box: label input + default quantity stepper at the end
+  /// + a small remove button.
+  Widget _variantBox(int index) {
+    final box = _boxes[index];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: AppColors.fieldBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border, width: 1.3),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: box.label,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                labelText: 'Variant (e.g. Red, 1kg, A)',
+                isDense: true,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          const SizedBox(width: 8),
+          // Default quantity at the end of the box.
+          _qtyStep(
+            icon: Icons.remove,
+            onTap: () => setState(() { if (box.qty > 1) box.qty--; }),
+          ),
+          SizedBox(
+            width: 34,
+            child: Text(
+              '${box.qty}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.accent),
+            ),
+          ),
+          _qtyStep(
+            icon: Icons.add,
+            onTap: () => setState(() => box.qty++),
+          ),
+          IconButton(
+            tooltip: 'Remove this variant',
+            icon: const Icon(Icons.close, size: 22, color: AppColors.textDim),
+            onPressed: _boxes.length <= 1
+                ? null
+                : () => setState(() => _boxes.removeAt(index).dispose()),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _qtyStep({required IconData icon, required VoidCallback onTap}) {
+    return SizedBox(
+      width: 40,
+      height: 42,
+      child: IconButton(
+        padding: EdgeInsets.zero,
+        onPressed: onTap,
+        icon: Icon(icon, size: 24, color: AppColors.accent),
+      ),
     );
   }
 }

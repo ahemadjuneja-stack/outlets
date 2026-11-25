@@ -1,16 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../app_theme.dart';
+import '../../data/image_store.dart';
 import '../../models.dart';
 import '../../state/catalog_provider.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 import 'add_product_screen.dart';
 
-/// Inventory: add products, mark out-of-stock (removes them from the
-/// active catalog immediately on every device) and delete products
-/// (recoverable for 30 days from Recently Deleted).
+/// Inventory follows the same clean hierarchy as the catalog:
+///   Categories -> Subcategories -> Products.
+/// Product photos are shown in their natural aspect ratios (16:9, 1:1,
+/// 4:3 - a real photo gallery). Tap any product tile to manage it:
+/// replace photo, mark in/out of stock or delete. Out-of-stock products
+/// stay visible here with a red badge (they leave the customer catalog).
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
 
@@ -19,13 +25,47 @@ class InventoryScreen extends StatefulWidget {
 }
 
 class _InventoryScreenState extends State<InventoryScreen> {
+  String? _categoryId;
+  String? _subcategoryId;
+
+  void _goUp() {
+    setState(() {
+      if (_subcategoryId != null) {
+        _subcategoryId = null;
+      } else {
+        _categoryId = null;
+      }
+    });
+  }
+
+  Category? _cat(List<Category> list) {
+    for (final c in list) {
+      if (c.id == _categoryId) return c;
+    }
+    return null;
+  }
+
+  Subcategory? _sub(List<Subcategory> list) {
+    for (final s in list) {
+      if (s.id == _subcategoryId) return s;
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final catalog = context.watch<CatalogProvider>();
-    final products = catalog.inventoryProducts;
+    final cat = _cat(catalog.categories);
+    final sub = _sub(catalog.subcategories);
+    final title = sub?.name ?? cat?.name ?? 'Inventory';
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Inventory')),
+      appBar: AppBar(
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        leading: _categoryId == null
+            ? null
+            : IconButton(icon: const Icon(Icons.arrow_back), onPressed: _goUp),
+      ),
       floatingActionButton: FloatingActionButton.extended(
         backgroundColor: AppColors.accent,
         foregroundColor: AppColors.onAccent,
@@ -35,134 +75,313 @@ class _InventoryScreenState extends State<InventoryScreen> {
         icon: const Icon(Icons.add, size: 30),
         label: const Text('Add Product', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
       ),
-      body: products.isEmpty
-          ? const EmptyState(
-              icon: Icons.inventory_2_outlined,
-              title: 'No products yet',
-              subtitle: 'Tap "Add Product" to create your first product\nwith a photo and flexible variant labels.',
-            )
-          : ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-              itemCount: products.length,
-              itemBuilder: (_, i) => _tile(catalog, products[i]),
-            ),
+      body: PopScope<Object?>(
+        canPop: _categoryId == null,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop) _goUp();
+        },
+        child: _body(catalog),
+      ),
     );
   }
 
-  Widget _tile(CatalogProvider catalog, Product p) {
-    final showPrice = context.watch<SettingsProvider>().showPrice;
+  Widget _body(CatalogProvider catalog) {
+    if (catalog.categories.isEmpty) {
+      return const EmptyState(
+        icon: Icons.inventory_2_outlined,
+        title: 'No products yet',
+        subtitle: 'Tap "Add Product" to create your first product\nwith a photo and flexible variant boxes.',
+      );
+    }
+    if (_categoryId == null) return _categories(catalog);
+    final cat = _cat(catalog.categories)!;
+    if (_subcategoryId == null) return _subcategories(catalog, cat);
+    return _products(catalog, _sub(catalog.subcategories)!);
+  }
+
+  // ---------------------------- Categories ----------------------------
+
+  Widget _categories(CatalogProvider catalog) {
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+      itemCount: catalog.categories.length,
+      itemBuilder: (_, i) => _navTile(
+        catalog: catalog,
+        photoPath: catalog.categories[i].photoPath,
+        photoBase64: catalog.categories[i].photoBase64,
+        title: catalog.categories[i].name,
+        subtitle: '${catalog.subsOf(catalog.categories[i].id).length} subcategories',
+        onTap: () => setState(() => _categoryId = catalog.categories[i].id),
+      ),
+    );
+  }
+
+  // --------------------------- Subcategories ---------------------------
+
+  Widget _subcategories(CatalogProvider catalog, Category cat) {
+    final subs = catalog.subsOf(cat.id);
+    if (subs.isEmpty) {
+      return const EmptyState(
+        icon: Icons.grid_view_outlined,
+        title: 'No subcategories here',
+        subtitle: 'Add subcategories from the Categories tile.',
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+      itemCount: subs.length,
+      itemBuilder: (_, i) => _navTile(
+        catalog: catalog,
+        photoPath: subs[i].photoPath,
+        photoBase64: subs[i].photoBase64,
+        title: subs[i].name,
+        subtitle: '${catalog.inventoryProductsOf(subs[i].id).length} products',
+        onTap: () => setState(() => _subcategoryId = subs[i].id),
+      ),
+    );
+  }
+
+  Widget _navTile({
+    required CatalogProvider catalog,
+    String? photoPath,
+    String? photoBase64,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppColors.border, width: 1.2),
       ),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              width: 70,
-              height: 70,
-              child: SyncedImage(photoPath: p.photoPath, photoBase64: p.photoBase64),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    width: 62,
+                    height: 62,
+                    child: SyncedImage(photoPath: photoPath, photoBase64: photoBase64),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(subtitle, style: const TextStyle(fontSize: 13.5, color: AppColors.textDim)),
+                const SizedBox(width: 6),
+                const Icon(Icons.chevron_right, color: AppColors.textDim),
+              ],
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
+        ),
+      ),
+    );
+  }
+
+  // ----------------------------- Products ------------------------------
+
+  /// All products of this subcategory (including out-of-stock ones) as a
+  /// natural-aspect photo gallery. Tap a tile to manage the product.
+  Widget _products(CatalogProvider catalog, Subcategory sub) {
+    final products = catalog.inventoryProductsOf(sub.id);
+    if (products.isEmpty) {
+      return const EmptyState(
+        icon: Icons.image_outlined,
+        title: 'No products here',
+        subtitle: 'Tap "Add Product" to add the first photo\nwith its variant boxes.',
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, cons) {
+        final count = cons.maxWidth > 840 ? 3 : 2;
+        return MasonryGridView.count(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 100),
+          crossAxisCount: count,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 14,
+          itemCount: products.length,
+          itemBuilder: (_, i) {
+            final p = products[i];
+            final out = p.stockOut || p.stockOutVariants.isNotEmpty;
+            return NaturalGalleryCard(
+              photoPath: p.photoPath,
+              photoBase64: p.photoBase64,
+              label: p.name,
+              sublabel: p.variants.isNotEmpty ? '${p.variants.length} variants' : null,
+              badge: out ? const OutOfStockBadge() : null,
+              onTap: () => _manage(catalog, p),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// Management sheet for one product: replace photo, stock toggle,
+  /// delete. (Prices appear only when "Show Price" is ON.)
+  Future<void> _manage(CatalogProvider catalog, Product p) async {
+    final showPrice = context.read<SettingsProvider>().showPrice;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  p.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  catalog.subcategoryName(p.subcategoryId),
-                  style: const TextStyle(fontSize: 13, color: AppColors.textDim),
-                ),
-                const SizedBox(height: 6),
                 Row(
                   children: [
-                    if (showPrice)
-                      Text(
-                        money(p.rate),
-                        style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: AppColors.accent),
+                    Expanded(
+                      child: Text(
+                        p.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
                       ),
-                    if (showPrice) const SizedBox(width: 10),
-                    if (p.stockOut)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: AppColors.danger,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Text(
-                          'OUT OF STOCK',
-                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Colors.black),
-                        ),
-                      ),
+                    ),
+                    if (p.stockOut) const OutOfStockBadge(),
                   ],
+                ),
+                if (showPrice && p.rate > 0) ...[
+                  const SizedBox(height: 6),
+                  Text(money(p.rate), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.accent)),
+                ],
+                if (p.variants.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    p.variants.join('  •  '),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, color: AppColors.textDim),
+                  ),
+                ],
+                const SizedBox(height: 18),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.text,
+                    side: const BorderSide(color: AppColors.border, width: 1.4),
+                    minimumSize: const Size.fromHeight(52),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(sheetContext);
+                    await _replacePhoto(catalog, p);
+                  },
+                  icon: const Icon(Icons.photo_camera_outlined, size: 26),
+                  label: const Text('Replace Photo', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: p.stockOut ? AppColors.ok : AppColors.danger,
+                    side: BorderSide(color: p.stockOut ? AppColors.ok : AppColors.danger, width: 1.4),
+                    minimumSize: const Size.fromHeight(52),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(sheetContext);
+                    await catalog.setStockOut(p, !p.stockOut);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            p.stockOut
+                                ? '${p.name} marked OUT OF STOCK - removed from the catalog'
+                                : '${p.name} is back in the catalog',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                  icon: Icon(p.stockOut ? Icons.check_circle_outline : Icons.block, size: 26),
+                  label: Text(
+                    p.stockOut ? 'Mark In Stock' : 'Mark Out of Stock',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.danger,
+                    side: const BorderSide(color: AppColors.danger, width: 1.4),
+                    minimumSize: const Size.fromHeight(52),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(sheetContext);
+                    await _confirmDelete(catalog, p);
+                  },
+                  icon: const Icon(Icons.delete_outline, size: 26),
+                  label: const Text('Delete', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 ),
               ],
             ),
           ),
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert),
-            onSelected: (v) async {
-              if (v == 'stock') {
-                await catalog.setStockOut(p, !p.stockOut);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        p.stockOut
-                            ? '${p.name} marked OUT OF STOCK - removed from catalog'
-                            : '${p.name} is back in the catalog',
-                      ),
-                    ),
-                  );
-                }
-              } else if (v == 'delete') {
-                final ok = await showDialog<bool>(
-                  context: context,
-                  builder: (_) => AlertDialog(
-                    title: Text('Delete "${p.name}"?'),
-                    content: const Text(
-                      'It will be removed from the catalog on all devices.\n\nYou can restore it from Recently Deleted for 30 days.',
-                    ),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-                      FilledButton(
-                        style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.black),
-                        onPressed: () => Navigator.pop(context, true),
-                        child: const Text('Delete'),
-                      ),
-                    ],
-                  ),
-                );
-                if (ok == true) {
-                  await catalog.deleteProduct(p);
-                }
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'stock',
-                child: Text(p.stockOut ? 'Mark In Stock' : 'Mark Out of Stock'),
-              ),
-              const PopupMenuItem(
-                value: 'delete',
-                child: Text('Delete', style: TextStyle(color: AppColors.danger)),
-              ),
-            ],
+        );
+      },
+    );
+  }
+
+  Future<void> _replacePhoto(CatalogProvider catalog, Product p) async {
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (picked == null) return;
+      final imported = await ImageStore.import(picked.path);
+      await catalog.replaceProductPhoto(p, imported.relPath, imported.base64);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Photo replaced')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the gallery. Try again.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmDelete(CatalogProvider catalog, Product p) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text('Delete "${p.name}"?'),
+        content: const Text(
+          'It will be removed from the catalog on all devices.\n\nYou can restore it from Recently Deleted for 30 days.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.black),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
           ),
         ],
       ),
     );
+    if (ok == true) {
+      await catalog.deleteProduct(p);
+    }
   }
 }

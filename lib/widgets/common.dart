@@ -274,7 +274,7 @@ class CartButton extends StatelessWidget {
   }
 }
 
-/// Rounded status chip (NEW = gold, PACKED = green).
+/// Rounded status chip (PENDING = gold, DONE = green).
 class StatusChip extends StatelessWidget {
   final bool packed;
   const StatusChip({super.key, required this.packed});
@@ -288,7 +288,7 @@ class StatusChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
       ),
       child: Text(
-        packed ? 'PACKED' : 'NEW',
+        packed ? 'DONE' : 'PENDING',
         style: TextStyle(
           fontSize: 13,
           fontWeight: FontWeight.w800,
@@ -306,4 +306,184 @@ String timeAgo(int ms) {
   if (d < 3600 * 1000) return '${d ~/ 60000} min ago';
   if (d < 24 * 3600 * 1000) return '${d ~/ 3600000} hr ago';
   return '${d ~/ 86400000} days ago';
+}
+
+/// Photo-gallery tile that shows the image in its NATURAL aspect ratio
+/// (16:9, 1:1, 4:3 - whatever the photo is) instead of cropping it. The
+/// tile measures the image once, then sizes itself so the FULL image is
+/// visible (BoxFit.contain) with a clean label bar underneath - nothing
+/// covers the photo. Designed for staggered/masonry grids where every
+/// tile can have its own height.
+class NaturalGalleryCard extends StatefulWidget {
+  final String? photoPath;
+  final String? photoBase64;
+  final String label;
+  final String? sublabel;
+  final Widget? badge; // e.g. red OUT OF STOCK chip
+  final VoidCallback? onTap;
+
+  const NaturalGalleryCard({
+    super.key,
+    required this.photoPath,
+    required this.photoBase64,
+    required this.label,
+    this.sublabel,
+    this.badge,
+    this.onTap,
+  });
+
+  @override
+  State<NaturalGalleryCard> createState() => _NaturalGalleryCardState();
+}
+
+class _NaturalGalleryCardState extends State<NaturalGalleryCard> {
+  double? _aspect;
+
+  @override
+  void initState() {
+    super.initState();
+    _measureImage();
+  }
+
+  @override
+  void didUpdateWidget(NaturalGalleryCard old) {
+    super.didUpdateWidget(old);
+    if (old.photoPath != widget.photoPath ||
+        old.photoBase64 != widget.photoBase64) {
+      _aspect = null;
+      _measureImage();
+    }
+  }
+
+  /// Decodes the image header once to learn its natural aspect ratio.
+  void _measureImage() {
+    ImageProvider? provider;
+    if (widget.photoPath != null && widget.photoPath!.isNotEmpty) {
+      final f = File(ImageStore.absPathOf(widget.photoPath!));
+      if (f.existsSync()) provider = FileImage(f);
+    }
+    provider ??= _memoryProvider();
+    if (provider == null) {
+      if (mounted) setState(() => _aspect = 1.0);
+      return;
+    }
+    late ImageStream stream;
+    try {
+      stream = provider.resolve(const ImageConfiguration());
+    } catch (_) {
+      return;
+    }
+    late ImageStreamListener listener;
+    listener = ImageStreamListener((info, _) {
+      final w = info.image.width;
+      final h = info.image.height;
+      var a = w > 0 && h > 0 ? w / h : 1.0;
+      // Keep tiles in a sane range so extreme panoramas / screenshots
+      // do not break the gallery flow.
+      if (a < 0.62) a = 0.62;
+      if (a > 2.2) a = 2.2;
+      if (mounted) setState(() => _aspect = a);
+      stream.completer?.removeListener(listener);
+    }, onError: (_, __) {});
+    stream.completer?.addListener(listener);
+  }
+
+  ImageProvider? _memoryProvider() {
+    final b64 = widget.photoBase64;
+    if (b64 == null || b64.isEmpty) return null;
+    try {
+      return MemoryImage(base64Decode(b64));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final aspect = _aspect ?? 1.0;
+    return Material(
+      color: AppColors.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppColors.border, width: 1.2),
+      ),
+      child: InkWell(
+        onTap: widget.onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Full image at its natural aspect ratio - auto-adjusting.
+            LayoutBuilder(
+              builder: (context, cons) {
+                final height = cons.maxWidth / aspect;
+                return SizedBox(
+                  height: height,
+                  width: double.infinity,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      SyncedImage(
+                        photoPath: widget.photoPath,
+                        photoBase64: widget.photoBase64,
+                        fit: BoxFit.contain,
+                      ),
+                      if (widget.badge != null)
+                        Positioned(top: 8, right: 8, child: widget.badge!),
+                    ],
+                  ),
+                );
+              },
+            ),
+            // Clean label bar below the photo (nothing covering it).
+            Container(
+              color: AppColors.barOverlay,
+              padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: AppColors.text),
+                  ),
+                  if (widget.sublabel != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      widget.sublabel!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12.5, color: AppColors.textDim),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Small red "OUT OF STOCK" chip used on gallery tiles.
+class OutOfStockBadge extends StatelessWidget {
+  const OutOfStockBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppColors.danger,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: const Text(
+        'OUT OF STOCK',
+        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900, color: Colors.black),
+      ),
+    );
+  }
 }

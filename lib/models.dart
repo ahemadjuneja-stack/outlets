@@ -125,6 +125,12 @@ class Product {
   double rate;
   List<String> sizes; // whatever custom sizes the vendor typed
   List<String> variants; // free-text variants typed by the vendor
+  /// Default (minimum) quantity per variant label - the first "+" tap in
+  /// the catalog adds this many pieces at once.
+  Map<String, int> variantQty;
+  /// Individual variant labels marked out of stock ("partial" out of
+  /// stock: e.g. only "B" of A+B is unavailable).
+  List<String> stockOutVariants;
   String? photoPath;
   String? photoBase64;
   bool stockOut;
@@ -139,6 +145,8 @@ class Product {
     required this.rate,
     this.sizes = const [],
     this.variants = const [],
+    this.variantQty = const {},
+    this.stockOutVariants = const [],
     this.photoPath,
     this.photoBase64,
     this.stockOut = false,
@@ -146,6 +154,16 @@ class Product {
     this.dirty = false,
     required this.updatedAt,
   });
+
+  /// Default cart step for a variant label (min 1).
+  int defaultQtyOf(String label) {
+    final q = variantQty[label];
+    if (q == null || q < 1) return 1;
+    return q;
+  }
+
+  /// True when this exact variant label is marked out of stock.
+  bool variantStockOut(String label) => stockOutVariants.contains(label);
 
   static List<String> _list(String? json) {
     if (json == null || json.isEmpty) return const [];
@@ -156,6 +174,23 @@ class Product {
     return const [];
   }
 
+  static Map<String, int> _intMap(dynamic v) {
+    if (v == null) return const {};
+    try {
+      if (v is String) {
+        if (v.isEmpty) return const {};
+        v = jsonDecode(v);
+      }
+      if (v is Map) {
+        return v.map((k, val) {
+          final q = val is num ? val.toInt() : 1;
+          return MapEntry(k.toString(), q < 1 ? 1 : q);
+        });
+      }
+    } catch (_) {}
+    return const {};
+  }
+
   factory Product.fromMap(Map<String, dynamic> m) => Product(
         id: m['id'] as String,
         subcategoryId: (m['subcategory_id'] ?? '') as String,
@@ -163,6 +198,8 @@ class Product {
         rate: (m['rate'] as num? ?? 0).toDouble(),
         sizes: _list(m['sizes'] as String?),
         variants: _list(m['variants'] as String?),
+        variantQty: _intMap(m['variant_qty']),
+        stockOutVariants: _list(m['stockout_variants'] as String?),
         photoPath: m['photo_path'] as String?,
         photoBase64: m['photo_base64'] as String?,
         stockOut: (m['stock_out'] as int? ?? 0) == 1,
@@ -178,6 +215,8 @@ class Product {
         'rate': rate,
         'sizes': jsonEncode(sizes),
         'variants': jsonEncode(variants),
+        'variant_qty': jsonEncode(variantQty),
+        'stockout_variants': jsonEncode(stockOutVariants),
         'photo_path': photoPath,
         'photo_base64': photoBase64,
         'stock_out': stockOut ? 1 : 0,
@@ -192,6 +231,8 @@ class Product {
         'rate': rate,
         'sizes': sizes,
         'variants': variants,
+        'variantQty': variantQty,
+        'stockOutVariants': stockOutVariants,
         'photoBase64': photoBase64,
         'stockOut': stockOut,
         'deleted': deleted,
@@ -306,6 +347,8 @@ class Order {
   final String city;
   final String address;
   final String mobile;
+  /// Customer note / instructions typed at checkout (optional).
+  final String note;
   String status; // 'new' | 'packed'
   final double total;
   final int itemsCount;
@@ -321,6 +364,7 @@ class Order {
     required this.city,
     required this.address,
     required this.mobile,
+    this.note = '',
     required this.status,
     required this.total,
     required this.itemsCount,
@@ -339,6 +383,7 @@ class Order {
         city: (m['city'] ?? '') as String,
         address: (m['address'] ?? '') as String,
         mobile: (m['mobile'] ?? '') as String,
+        note: (m['note'] ?? '') as String,
         status: (m['status'] ?? 'new') as String,
         total: (m['total'] as num? ?? 0).toDouble(),
         itemsCount: (m['items_count'] as int? ?? 0),
@@ -355,6 +400,7 @@ class Order {
         'city': city,
         'address': address,
         'mobile': mobile,
+        'note': note,
         'status': status,
         'total': total,
         'items_count': itemsCount,
@@ -369,6 +415,7 @@ class Order {
         'city': city,
         'address': address,
         'mobile': mobile,
+        'note': note,
         'status': status,
         'total': total,
         'itemsCount': itemsCount,

@@ -43,6 +43,11 @@ class CatalogProvider extends ChangeNotifier {
     return products.where((p) => subIds.contains(p.subcategoryId)).toList();
   }
 
+  /// Inventory level 3: all products of one subcategory, including
+  /// out-of-stock ones (they are managed here, hidden from the catalog).
+  List<Product> inventoryProductsOf(String subcategoryId) =>
+      products.where((p) => p.subcategoryId == subcategoryId).toList();
+
   List<Subcategory> get visibleSubcategories {
     final catIds = categories.map((c) => c.id).toSet();
     return subcategories.where((s) => catIds.contains(s.categoryId)).toList();
@@ -179,6 +184,7 @@ class CatalogProvider extends ChangeNotifier {
     required double rate,
     required List<String> sizes,
     required List<String> variants,
+    Map<String, int> variantQty = const {},
     String? photoPath,
     String? photoBase64,
   }) async {
@@ -189,6 +195,7 @@ class CatalogProvider extends ChangeNotifier {
       rate: rate,
       sizes: sizes,
       variants: variants,
+      variantQty: variantQty,
       photoPath: photoPath,
       photoBase64: photoBase64,
       stockOut: false,
@@ -201,10 +208,48 @@ class CatalogProvider extends ChangeNotifier {
     SyncService.I.schedule();
   }
 
+  Product? productById(String id) {
+    for (final p in products) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
   /// Out of stock products disappear from the active catalog on this device
   /// and (after sync) on every device of the vendor.
   Future<void> setStockOut(Product p, bool out) async {
     p.stockOut = out;
+    p.dirty = true;
+    p.updatedAt = nowMs();
+    await LocalDb.I.upsertProduct(p);
+    await reload();
+    SyncService.I.schedule();
+  }
+
+  /// Partial out of stock: ONE variant label (e.g. only "B" of an A+B
+  /// product) is marked out of stock in red. The other variants stay active
+  /// in the catalog. Toggling back returns the variant to In Stock.
+  Future<void> setVariantStockOut(String productId, String label, bool out) async {
+    final p = productById(productId);
+    if (p == null || label.isEmpty) return;
+    final labels = <String>{...p.stockOutVariants};
+    if (out) {
+      labels.add(label);
+    } else {
+      labels.remove(label);
+    }
+    p.stockOutVariants = labels.toList();
+    p.dirty = true;
+    p.updatedAt = nowMs();
+    await LocalDb.I.upsertProduct(p);
+    await reload();
+    SyncService.I.schedule();
+  }
+
+  /// Replaces a product photo (keeps name, variants and quantities).
+  Future<void> replaceProductPhoto(Product p, String photoPath, String? photoBase64) async {
+    p.photoPath = photoPath;
+    p.photoBase64 = photoBase64;
     p.dirty = true;
     p.updatedAt = nowMs();
     await LocalDb.I.upsertProduct(p);

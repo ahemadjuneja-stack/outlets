@@ -132,8 +132,9 @@ class AuthProvider extends ChangeNotifier {
   }
 
   /// Creates vendors/{uid}/account/main with subscription fields the first
-  /// time a vendor registers. Defaults to an active 30-day trial, up to 5
-  /// devices - ready for future Razorpay subscription management.
+  /// time a vendor registers. Defaults to an active 30-day trial, a strict
+  /// maximum of 2 phones per email - ready for future Razorpay
+  /// subscription management.
   Future<void> _ensureAccountDoc(String uid) async {
     try {
       final ref = FirebaseFirestore.instance.doc('vendors/$uid/account/main');
@@ -143,7 +144,7 @@ class AuthProvider extends ChangeNotifier {
         await ref.set({
           'isActive': true,
           'expiryDate': now + 30 * 24 * 3600 * 1000,
-          'maxDevices': 5,
+          'maxDevices': 2,
           'plan': 'trial',
           'createdAt': now,
           'updatedAt': now,

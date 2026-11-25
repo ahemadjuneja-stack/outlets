@@ -13,11 +13,14 @@ import '../state/auth_provider.dart';
 import '../state/cart_provider.dart';
 import '../state/catalog_provider.dart';
 import '../state/orders_provider.dart';
+import '../state/settings_provider.dart';
 import 'catalog/catalog_screen.dart';
 import 'godown/godown_screen.dart';
 
-/// Root of the signed-in app with exactly two bottom tabs:
-/// Catalog (order taking) and Godown (shop staff tools).
+/// Root of the signed-in app with two bottom tabs: Catalog (order taking)
+/// and Godown (shop staff tools). The Godown tab can be hidden from
+/// Settings ("Show Godown" OFF) so a customer holding the phone cannot
+/// tamper with the catalog - flipping it back ON shows it immediately.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -29,6 +32,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _tab = 0;
   Timer? _otaTimer;
   bool _wasBackground = false;
+
+  /// Set when this phone is beyond the 2-device limit of the account.
+  bool _deviceLimitHit = false;
 
   @override
   void initState() {
@@ -70,7 +76,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _reloadAll();
     SyncService.I.attach(uid);
     SyncService.I.onSyncDone = _reloadAll;
-    // Fire and forget - device registration is best-effort.
+    // Fire and forget - device registration (max 2 phones per email).
     _registerDevice(uid);
     await Future.delayed(const Duration(seconds: 3));
     if (!mounted) return;
@@ -85,8 +91,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     context.read<CartProvider>().reload();
   }
 
-  /// Same vendor account works on every device (no staff code needed).
-  /// Each device is listed under vendors/{uid}/devices for management.
+  /// Same vendor email works on at most TWO phones (salesman outside +
+  /// boss dispatching from the shop). Each device is listed under
+  /// vendors/{uid}/devices. If a third phone tries to use the account it
+  /// is blocked with a clear message. Offline start-ups are let through
+  /// so daily work never stops; the check repeats once online.
   Future<void> _registerDevice(String uid) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -95,35 +104,112 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         deviceId = 'dev_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(0x7FFFFFFF)}';
         await prefs.setString('device_id', deviceId);
       }
-      final now = DateTime.now().millisecondsSinceEpoch;
-      await FirebaseFirestore.instance
-          .doc('vendors/$uid/devices/$deviceId')
-          .set({'platform': 'android', 'lastSeen': now}, SetOptions(merge: true));
-    } catch (_) {}
+      final fs = FirebaseFirestore.instance;
+      final devices = await fs
+          .collection('vendors/$uid/devices')
+          .get(const GetOptions(source: Source.server));
+      final ids = devices.docs.map((d) => d.id).toSet();
+      if (!ids.contains(deviceId)) {
+        var maxDevices = 2;
+        try {
+          final acc = await fs
+              .doc('vendors/$uid/account/main')
+              .get(const GetOptions(source: Source.server));
+          maxDevices = ((acc.data()?['maxDevices'] as num?) ?? 2).toInt();
+        } catch (_) {}
+        if (ids.length >= maxDevices) {
+          if (mounted) setState(() => _deviceLimitHit = true);
+          return;
+        }
+      }
+      await fs.doc('vendors/$uid/devices/$deviceId').set(
+          {'platform': 'android', 'lastSeen': DateTime.now().millisecondsSinceEpoch},
+          SetOptions(merge: true));
+    } catch (_) {
+      // Offline: allow working locally; checked again on the next sync.
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_deviceLimitHit) {
+      return const _DeviceLimitView();
+    }
+    final showGodown = context.watch<SettingsProvider>().showGodown;
+    final index = showGodown ? _tab : 0;
+
     return Scaffold(
       body: IndexedStack(
-        index: _tab,
-        children: const [CatalogScreen(), GodownScreen()],
+        index: index,
+        children: showGodown
+            ? const [CatalogScreen(), GodownScreen()]
+            : const [CatalogScreen()],
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
+        selectedIndex: index,
         onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.storefront_outlined),
-            selectedIcon: Icon(Icons.storefront, color: AppColors.onAccent),
-            label: 'Catalog',
+        destinations: showGodown
+            ? const [
+                NavigationDestination(
+                  icon: Icon(Icons.storefront_outlined),
+                  selectedIcon: Icon(Icons.storefront, color: AppColors.onAccent),
+                  label: 'Catalog',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.warehouse_outlined),
+                  selectedIcon: Icon(Icons.warehouse, color: AppColors.onAccent),
+                  label: 'Godown',
+                ),
+              ]
+            : const [
+                NavigationDestination(
+                  icon: Icon(Icons.storefront_outlined),
+                  selectedIcon: Icon(Icons.storefront, color: AppColors.onAccent),
+                  label: 'Catalog',
+                ),
+              ],
+      ),
+    );
+  }
+}
+
+/// Shown when a third phone tries to use the same vendor email.
+class _DeviceLimitView extends StatelessWidget {
+  const _DeviceLimitView();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.phone_android, size: 72, color: AppColors.danger),
+                const SizedBox(height: 22),
+                const Text(
+                  'Device Limit Reached',
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'This email is already active on 2 phones. Sign out from one of them '
+                  '(or remove it from the device list) and try again.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 15.5, color: AppColors.textDim, height: 1.5),
+                ),
+                const SizedBox(height: 30),
+                FilledButton(
+                  onPressed: () => context.read<AuthProvider>().signOut(),
+                  child: const Text('Sign Out'),
+                ),
+              ],
+            ),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.warehouse_outlined),
-            selectedIcon: Icon(Icons.warehouse, color: AppColors.onAccent),
-            label: 'Godown',
-          ),
-        ],
+        ),
       ),
     );
   }

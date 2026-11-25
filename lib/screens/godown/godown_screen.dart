@@ -14,7 +14,11 @@ import 'orders_screen.dart';
 import 'recently_deleted_screen.dart';
 import '../settings_screen.dart';
 
-/// Godown tab - large, clear entry points for shop staff.
+/// Godown tab - clean minimal home for shop staff:
+///   1. Orders strip FIRST, with a red badge count of pending orders.
+///   2. 1:1 square icons with short labels: Orders, Inventory,
+///      Edit Name & Photo, Categories.
+///   3. Recently Deleted at the bottom.
 class GodownScreen extends StatelessWidget {
   const GodownScreen({super.key});
 
@@ -28,13 +32,17 @@ class GodownScreen extends StatelessWidget {
         title: const Text('Godown'),
         actions: [
           const SyncPill(),
+          // Small Settings button on the Godown screen too.
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+            ),
+          ),
           PopupMenuButton<String>(
             onSelected: (v) async {
-              if (v == 'settings') {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                );
-              } else if (v == 'update') {
+              if (v == 'update') {
                 await checkForUpdateAndPrompt(context);
               } else if (v == 'deleted') {
                 Navigator.of(context).push(
@@ -45,7 +53,6 @@ class GodownScreen extends StatelessWidget {
               }
             },
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'settings', child: Text('Settings')),
               PopupMenuItem(value: 'update', child: Text('Check for Update')),
               PopupMenuItem(value: 'deleted', child: Text('Recently Deleted')),
               PopupMenuItem(value: 'logout', child: Text('Sign Out')),
@@ -56,67 +63,47 @@ class GodownScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          // ---------------- Orders strip (first) ----------------
+          _ordersStrip(context, orders.pendingCount),
+          const SizedBox(height: 16),
+          // ---------------- 1:1 square icons ----------------
           LayoutBuilder(
             builder: (context, cons) {
-              final wide = cons.maxWidth > 640;
-              final children = [
-                _BigCard(
-                  icon: Icons.inventory_2_outlined,
-                  title: 'Inventory',
-                  subtitle: 'Add products with photos & flexible variants',
-                  badge: '+',
-                  countLabel: '${catalog.inventoryProducts.length} items',
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const InventoryScreen()),
-                  ),
-                ),
-                _BigCard(
-                  icon: Icons.category_outlined,
-                  title: 'Categories',
-                  subtitle: 'Add & delete categories and subcategories',
-                  countLabel: '${catalog.categories.length} categories',
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ManageCategoriesScreen()),
-                  ),
-                ),
-                _BigCard(
-                  icon: Icons.edit_outlined,
-                  title: 'Edit Names & Photos',
-                  subtitle: 'Rename and replace thumbnails',
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const EditNamesThumbsScreen()),
-                  ),
-                ),
-                _BigCard(
+              final count = cons.maxWidth > 640 ? 4 : 2;
+              final tiles = [
+                _SquareTile(
                   icon: Icons.receipt_long_outlined,
-                  title: 'Customer Orders',
-                  subtitle: 'View orders and pack with photos',
-                  countLabel: '${orders.newCount} new',
-                  showNewBadge: orders.newCount > 0,
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const OrdersScreen()),
-                  ),
+                  label: 'Orders',
+                  sublabel: orders.pendingCount > 0 ? '${orders.pendingCount} pending' : null,
+                  sublabelRed: true,
+                  onTap: () => _go(context, const OrdersScreen()),
+                ),
+                _SquareTile(
+                  icon: Icons.inventory_2_outlined,
+                  label: 'Inventory',
+                  sublabel: '${catalog.inventoryProducts.length} items',
+                  onTap: () => _go(context, const InventoryScreen()),
+                ),
+                _SquareTile(
+                  icon: Icons.edit_outlined,
+                  label: 'Edit Name & Photo',
+                  onTap: () => _go(context, const EditNamesThumbsScreen()),
+                ),
+                _SquareTile(
+                  icon: Icons.category_outlined,
+                  label: 'Categories',
+                  sublabel: '${catalog.categories.length} categories',
+                  onTap: () => _go(context, const ManageCategoriesScreen()),
                 ),
               ];
-              if (wide) {
-                return Column(
-                  children: [
-                    Row(children: [Expanded(child: children[0]), const SizedBox(width: 16), Expanded(child: children[1])]),
-                    const SizedBox(height: 16),
-                    Row(children: [Expanded(child: children[2]), const SizedBox(width: 16), Expanded(child: children[3])]),
-                  ],
-                );
-              }
-              return Column(
-                children: [
-                  children[0],
-                  const SizedBox(height: 16),
-                  children[1],
-                  const SizedBox(height: 16),
-                  children[2],
-                  const SizedBox(height: 16),
-                  children[3],
-                ],
+              return GridView.count(
+                crossAxisCount: count,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 14,
+                crossAxisSpacing: 14,
+                childAspectRatio: 1, // 1:1 square icons
+                children: tiles,
               );
             },
           ),
@@ -128,9 +115,7 @@ class GodownScreen extends StatelessWidget {
               minimumSize: const Size.fromHeight(56),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             ),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const RecentlyDeletedScreen()),
-            ),
+            onPressed: () => _go(context, const RecentlyDeletedScreen()),
             icon: const Icon(Icons.restore, size: 26),
             label: const Text('Recently Deleted', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
           ),
@@ -139,25 +124,95 @@ class GodownScreen extends StatelessWidget {
       ),
     );
   }
+
+  void _go(BuildContext context, Widget screen) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+  }
+
+  /// Orders section shown first on the Godown main screen, with a red
+  /// badge/popup count of pending orders.
+  Widget _ordersStrip(BuildContext context, int pending) {
+    return Material(
+      color: AppColors.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: AppColors.border, width: 1.2),
+      ),
+      child: InkWell(
+        onTap: () => _go(context, const OrdersScreen()),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          child: Row(
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: const BoxDecoration(
+                  color: AppColors.surface2,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: const Icon(Icons.receipt_long, size: 30, color: AppColors.accent),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Orders', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 3),
+                    Text(
+                      pending > 0 ? '$pending pending - tap to pack' : 'All packed',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: pending > 0 ? AppColors.danger : AppColors.textDim,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (pending > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: AppColors.danger,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '$pending',
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.black,
+                    ),
+                  ),
+                )
+              else
+                const Icon(Icons.chevron_right, size: 30, color: AppColors.textDim),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-class _BigCard extends StatelessWidget {
+/// One 1:1 square icon tile with a short label and minimal extra text.
+class _SquareTile extends StatelessWidget {
   final IconData icon;
-  final String title;
-  final String subtitle;
-  final String? badge;
-  final String? countLabel;
-  final bool showNewBadge;
+  final String label;
+  final String? sublabel;
+  final bool sublabelRed;
   final VoidCallback onTap;
 
-  const _BigCard({
+  const _SquareTile({
     required this.icon,
-    required this.title,
-    required this.subtitle,
+    required this.label,
     required this.onTap,
-    this.badge,
-    this.countLabel,
-    this.showNewBadge = false,
+    this.sublabel,
+    this.sublabelRed = false,
   });
 
   @override
@@ -171,52 +226,28 @@ class _BigCard extends StatelessWidget {
       ),
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
+        child: Center(
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  Icon(icon, size: 46, color: AppColors.accent),
-                  const Spacer(),
-                  if (badge != null)
-                    Container(
-                      width: 34,
-                      height: 34,
-                      alignment: Alignment.center,
-                      decoration: const BoxDecoration(color: AppColors.accent, shape: BoxShape.circle),
-                      child: Text(
-                        badge!,
-                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: AppColors.onAccent),
-                      ),
-                    ),
-                  if (showNewBadge)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: AppColors.danger,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Text(
-                        'NEW',
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: Colors.black),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-              const SizedBox(height: 6),
+              Icon(icon, size: 44, color: AppColors.accent),
+              const SizedBox(height: 12),
               Text(
-                subtitle,
-                style: const TextStyle(fontSize: 14.5, color: AppColors.textDim, height: 1.35),
+                label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, height: 1.2),
               ),
-              if (countLabel != null) ...[
-                const SizedBox(height: 10),
+              if (sublabel != null) ...[
+                const SizedBox(height: 4),
                 Text(
-                  countLabel!,
-                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.accent),
+                  sublabel!,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: sublabelRed ? AppColors.danger : AppColors.textDim,
+                  ),
                 ),
               ],
             ],

@@ -46,36 +46,41 @@ class ImageStore {
     return 'img_${DateTime.now().millisecondsSinceEpoch}_${r.nextInt(0x7FFFFFFF)}$ext';
   }
 
-  /// Copies the picked photo into private storage and also produces a
-  /// downscaled JPEG (base64) that can be synced through Firestore so the
-  /// same vendor account sees photos on every device.
+  /// Copies the picked photo into private storage and compresses it
+  /// WhatsApp-style (max edge ~1280px, JPEG quality ~70): visually crisp
+  /// but small, so both local storage and the Firestore-synced base64 stay
+  /// light. The SAME compressed bytes are stored on disk and synced - the
+  /// heavy original never enters the app.
   static Future<ImportedPhoto> import(
     String srcPath, {
-    int maxEdge = 900,
-    int quality = 72,
+    int maxEdge = 1280,
+    int quality = 70,
   }) async {
     await init();
-    final ext = p.extension(srcPath).toLowerCase();
-    final name = _newName(ext.isEmpty || ext.length > 5 ? '.jpg' : ext);
+    final name = _newName('.jpg');
     final dst = File(p.join(_docsPath, 'images', name));
-    await File(srcPath).copy(dst.path);
-
     String? b64;
     try {
       final compressed = await FlutterImageCompress.compressWithFile(
-        dst.path,
+        srcPath,
         minWidth: maxEdge,
         minHeight: maxEdge,
         quality: quality,
         format: CompressFormat.jpeg,
       );
       if (compressed != null && compressed.isNotEmpty) {
+        // Store the compressed image (not the original).
+        await dst.writeAsBytes(compressed, flush: true);
         b64 = base64Encode(compressed);
       }
     } catch (_) {
       // Compression is optional; the local file is already safe.
     }
-    b64 ??= await _smallOriginalFallback(dst);
+    if (b64 == null) {
+      // Fallback: keep the original file, sync only if small enough.
+      await File(srcPath).copy(dst.path);
+      b64 = await _smallOriginalFallback(dst);
+    }
     return ImportedPhoto(relPath: 'images/$name', base64: b64);
   }
 

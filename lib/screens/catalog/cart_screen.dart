@@ -24,7 +24,8 @@ class _CartScreenState extends State<CartScreen> {
   final _city = TextEditingController();
   final _address = TextEditingController();
   final _mobile = TextEditingController();
-  bool _moreDetails = false; // + expand: Mobile / Address
+  final _note = TextEditingController();
+  bool _moreDetails = false; // + expand: Mobile / Address / Note
   bool _placing = false;
 
   @override
@@ -33,6 +34,7 @@ class _CartScreenState extends State<CartScreen> {
     _city.dispose();
     _address.dispose();
     _mobile.dispose();
+    _note.dispose();
     super.dispose();
   }
 
@@ -59,6 +61,7 @@ class _CartScreenState extends State<CartScreen> {
           city: _city.text,
           address: _address.text,
           mobile: mobile,
+          note: _note.text,
           cartItems: cart.items,
         );
     await cart.clear();
@@ -223,6 +226,18 @@ class _CartScreenState extends State<CartScreen> {
               controller: _mobile,
               keyboardType: TextInputType.phone,
               decoration: const InputDecoration(labelText: 'Mobile Number', prefixIcon: Icon(Icons.call_outlined)),
+            ),
+            const SizedBox(height: 12),
+            // Customer note / instructions - shown to shop staff while
+            // packing the order.
+            TextField(
+              controller: _note,
+              textCapitalization: TextCapitalization.sentences,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Note / Instructions',
+                prefixIcon: Icon(Icons.sticky_note_2_outlined),
+              ),
             ),
           ],
           const SizedBox(height: 14),

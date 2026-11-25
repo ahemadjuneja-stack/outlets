@@ -6,12 +6,19 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app_theme.dart';
 import '../../data/local_db.dart';
 import '../../models.dart';
+import '../../state/catalog_provider.dart';
 import '../../state/orders_provider.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
-/// Full order view for packing: customer details, and every selected item
-/// with its photo, size, variant, rate and quantity.
+/// Full order view for packing: customer details (with their note /
+/// instructions), and every selected item with its photo. Tapping an item
+/// photo opens a full-screen viewer where order images can be swiped
+/// through smoothly. Each item carries a red OUT OF STOCK toggle: for a
+/// multi-variant image (e.g. A and B in one photo) pressing it keeps the
+/// other variants active in the catalog and marks THIS one out of stock in
+/// red - pressing it again returns it to In Stock. Out-of-stock items can
+/// also be deleted from the order.
 class OrderDetailScreen extends StatefulWidget {
   final String orderId;
   const OrderDetailScreen({super.key, required this.orderId});
@@ -34,7 +41,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     if (mounted) setState(() => _items = items);
   }
 
-  /// Watched so the status chip/button rebuild right after Mark as Packed.
+  /// Watched so the status chip/button rebuild right after Mark as Done.
   Order? _current() {
     final orders = context.watch<OrdersProvider>().orders;
     for (final o in orders) {
@@ -49,11 +56,43 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     } catch (_) {}
   }
 
-  Future<void> _markPacked() async {
+  Future<void> _markDone() async {
     await context.read<OrdersProvider>().markPacked(widget.orderId);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order marked as packed')));
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order marked as done')));
   }
+
+  /// Deletes an out-of-stock item from this order.
+  Future<void> _deleteItem(OrderItem it) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Remove this item?'),
+        content: const Text(
+          'It will be removed from this order on every device.\n'
+          'The product itself stays in the inventory.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.black),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await context.read<OrdersProvider>().deleteOrderItem(widget.orderId, it.dbId!);
+    await _loadItems();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Item removed from the order')));
+    }
+  }
+
+  /// The variant label of an item (new orders use `variant`, very old
+  /// orders used `size`).
+  String _labelOf(OrderItem it) => it.variant.isNotEmpty ? it.variant : it.size;
 
   @override
   Widget build(BuildContext context) {
@@ -79,15 +118,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           else if (_items!.isEmpty)
             const EmptyState(icon: Icons.image_outlined, title: 'No items in this order')
           else
-            ..._items!.map(_itemCard),
+            ..._items!.map((it) => _itemCard(it)),
           const SizedBox(height: 16),
           _totalCard(o),
           const SizedBox(height: 18),
           if (!o.isPacked)
             FilledButton.icon(
-              onPressed: _markPacked,
+              onPressed: _markDone,
               icon: const Icon(Icons.check_circle, size: 28),
-              label: const Text('Mark as Packed'),
+              label: const Text('Mark as Done'),
             )
           else
             Container(
@@ -102,7 +141,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 children: [
                   Icon(Icons.check_circle, color: AppColors.ok, size: 28),
                   SizedBox(width: 10),
-                  Text('Packed', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: AppColors.ok)),
+                  Text('Done', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: AppColors.ok)),
                 ],
               ),
             ),
@@ -149,6 +188,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             const SizedBox(height: 10),
             _row(Icons.call_outlined, o.mobile),
           ],
+          // Customer note / instructions for packing.
+          if (o.note.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _row(Icons.sticky_note_2_outlined, o.note),
+          ],
         ],
       ),
     );
@@ -167,6 +211,14 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 
   Widget _itemCard(OrderItem it) {
     final showPrice = context.watch<SettingsProvider>().showPrice;
+    final catalog = context.watch<CatalogProvider>();
+    final label = _labelOf(it);
+    // The live product (may be null if it was deleted later - order
+    // history still keeps the snapshot).
+    final product = it.productId.isEmpty ? null : catalog.productById(it.productId);
+    final isVariantOut = product != null && label.isNotEmpty && product.variantStockOut(label);
+    final wholeOut = product != null && product.stockOut;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       decoration: BoxDecoration(
@@ -178,25 +230,37 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Large photo so packing is easy and clear.
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: SyncedImage(photoBase64: it.photoBase64),
+          // Large photo: tap to open the swipeable full-screen viewer.
+          GestureDetector(
+            onTap: () => _openViewer(it),
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: SyncedImage(photoBase64: it.photoBase64),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(it.name, maxLines: 2, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-                if (it.size.isNotEmpty || it.variant.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    [if (it.size.isNotEmpty) it.size, if (it.variant.isNotEmpty) it.variant].join('  •  '),
-                    style: const TextStyle(fontSize: 15, color: AppColors.textDim),
-                  ),
-                ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        (label.isNotEmpty) ? '${it.name}  •  $label' : it.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    if (it.dbId != null)
+                      IconButton(
+                        tooltip: 'Remove this item',
+                        icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 26),
+                        onPressed: () => _deleteItem(it),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 10),
                 Row(
                   children: [
@@ -212,10 +276,90 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                           style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
                   ],
                 ),
+                const SizedBox(height: 12),
+                // Red OUT OF STOCK toggle for this item's variant.
+                if (label.isNotEmpty)
+                  _stockToggle(
+                    product: product,
+                    label: label,
+                    isOut: isVariantOut || wholeOut,
+                    alreadyWholeOut: wholeOut,
+                  ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// Red toggle button. Pressing it marks this item's variant OUT OF STOCK
+  /// in red in the catalog (the other variants of the same image stay
+  /// active); pressing it again returns the variant to IN STOCK.
+  Widget _stockToggle({
+    required Product? product,
+    required String label,
+    required bool isOut,
+    required bool alreadyWholeOut,
+  }) {
+    final enabled = product != null && !alreadyWholeOut;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.55,
+      child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          backgroundColor: isOut ? AppColors.danger : Colors.transparent,
+          foregroundColor: isOut ? Colors.black : AppColors.danger,
+          side: const BorderSide(color: AppColors.danger, width: 1.6),
+          minimumSize: const Size.fromHeight(46),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        onPressed: enabled
+            ? () async {
+                await context.read<CatalogProvider>().setVariantStockOut(
+                      product!.id,
+                      label,
+                      !isOut,
+                    );
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(isOut
+                        ? '"$label" is back IN STOCK in the catalog'
+                        : '"$label" marked OUT OF STOCK in the catalog'),
+                  ));
+                }
+              }
+            : null,
+        icon: Icon(
+          isOut ? Icons.close : Icons.block,
+          size: 22,
+          color: isOut ? Colors.black : AppColors.danger,
+        ),
+        label: Text(
+          isOut ? 'OUT OF STOCK  •  tap to restore' : 'Out of Stock',
+          style: TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w800,
+            color: isOut ? Colors.black : AppColors.danger,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Full-screen swipeable viewer of this order's images.
+  void _openViewer(OrderItem it) {
+    final items = _items;
+    if (items == null || items.isEmpty) return;
+    var index = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].dbId == it.dbId) {
+        index = i;
+        break;
+      }
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _OrderImageViewer(items: items, initialIndex: index),
       ),
     );
   }
@@ -236,6 +380,89 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           if (showPrice)
             Text('Total  ${money(o.total)}',
                 style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: AppColors.accent)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Full-screen order image viewer: swipe left/right through the order's
+/// images smoothly, pinch to zoom, double-tap to zoom. A caption bar
+/// shows which item (name, variant, qty) you are looking at.
+class _OrderImageViewer extends StatefulWidget {
+  final List<OrderItem> items;
+  final int initialIndex;
+
+  const _OrderImageViewer({required this.items, required this.initialIndex});
+
+  @override
+  State<_OrderImageViewer> createState() => _OrderImageViewerState();
+}
+
+class _OrderImageViewerState extends State<_OrderImageViewer> {
+  late final PageController _controller;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex.clamp(0, widget.items.length - 1).toInt();
+    _controller = PageController(initialPage: _index);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final it = widget.items[_index];
+    final label = it.variant.isNotEmpty ? it.variant : it.size;
+    return Scaffold(
+      backgroundColor: AppColors.photoBg,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        title: Text('${_index + 1} / ${widget.items.length}',
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: PageView.builder(
+              controller: _controller,
+              itemCount: widget.items.length,
+              onPageChanged: (i) => setState(() => _index = i),
+              itemBuilder: (_, i) {
+                final cur = widget.items[i];
+                return InteractiveViewer(
+                  minScale: 1.0,
+                  maxScale: 5.0,
+                  child: Center(
+                    child: SyncedImage(
+                      photoBase64: cur.photoBase64,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          // Caption bar: which item this image belongs to.
+          Container(
+            width: double.infinity,
+            color: AppColors.barOverlay,
+            padding: EdgeInsets.fromLTRB(18, 12, 18, 12 + MediaQuery.of(context).padding.bottom),
+            child: Text(
+              label.isNotEmpty
+                  ? '${it.name}  •  $label  •  Qty ${it.qty}'
+                  : '${it.name}  •  Qty ${it.qty}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.text),
+            ),
+          ),
         ],
       ),
     );

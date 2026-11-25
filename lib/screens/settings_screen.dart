@@ -4,8 +4,12 @@ import 'package:provider/provider.dart';
 import '../app_theme.dart';
 import '../state/settings_provider.dart';
 
-/// Settings screen. Only what is really needed - starts with the
-/// optional Price toggle (OFF by default).
+/// Settings screen, reachable from the small gear button on both the
+/// Catalog and the Godown screens. Only what is really needed:
+/// - Show Price (OFF by default)
+/// - Show Godown (ON by default - turn OFF while a customer is holding the
+///   phone so they cannot tamper with the catalog; turning it back ON
+///   shows the Godown display again immediately).
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
@@ -41,11 +45,34 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
+          Container(
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border, width: 1.2),
+            ),
+            child: SwitchListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+              value: settings.showGodown,
+              onChanged: (v) => settings.setShowGodown(v),
+              title: const Text('Show Godown', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 6, right: 8),
+                child: Text(
+                  settings.showGodown
+                      ? 'ON - the Godown tab stays visible for shop staff.'
+                      : 'OFF - the Godown tab is hidden. Customers holding the phone cannot tamper with the catalog. Flip it back ON anytime - it shows again immediately.',
+                  style: const TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 8),
             child: Text(
               'Everything else (variants, photos, orders) works the same on every device. '
-              'This setting applies to this phone only.',
+              'These settings apply to this phone only.',
               style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.5),
             ),
           ),

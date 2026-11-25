@@ -25,7 +25,16 @@ class LocalDb {
     final path = p.join(await getDatabasesPath(), 'outlet_v1.db');
     return openDatabase(
       path,
-      version: 1,
+      version: 2,
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          // v2: per-variant default quantity, per-variant out-of-stock
+          // labels and the order customer note.
+          await db.execute("ALTER TABLE products ADD COLUMN variant_qty TEXT DEFAULT '{}'");
+          await db.execute("ALTER TABLE products ADD COLUMN stockout_variants TEXT DEFAULT '[]'");
+          await db.execute("ALTER TABLE orders ADD COLUMN note TEXT DEFAULT ''");
+        }
+      },
       onCreate: (db, v) async {
         await db.execute('''
           CREATE TABLE categories (
@@ -60,6 +69,8 @@ class LocalDb {
             rate REAL NOT NULL DEFAULT 0,
             sizes TEXT DEFAULT '[]',
             variants TEXT DEFAULT '[]',
+            variant_qty TEXT DEFAULT '{}',
+            stockout_variants TEXT DEFAULT '[]',
             photo_path TEXT,
             photo_base64 TEXT,
             stock_out INTEGER DEFAULT 0,
@@ -88,6 +99,7 @@ class LocalDb {
             city TEXT DEFAULT '',
             address TEXT DEFAULT '',
             mobile TEXT DEFAULT '',
+            note TEXT DEFAULT '',
             status TEXT DEFAULT 'new',
             total REAL DEFAULT 0,
             items_count INTEGER DEFAULT 0,
@@ -288,6 +300,38 @@ class LocalDb {
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  /// Removes one item from an order (e.g. it is out of stock) and keeps
+  /// the order totals + item count consistent. The order is marked dirty so
+  /// the change syncs to every device of the vendor.
+  Future<void> deleteOrderItem(String orderId, int itemId) async {
+    final db = await database;
+    await db.delete('order_items', where: 'id = ?', whereArgs: [itemId]);
+    final remaining = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+    var total = 0.0;
+    for (final r in remaining) {
+      total += ((r['rate'] as num? ?? 0).toDouble()) * ((r['qty'] as int? ?? 1));
+    }
+    await db.update(
+      'orders',
+      {'items_count': remaining.length, 'total': total, 'updated_at': nowMs(), 'dirty': 1},
+      where: 'id = ?',
+      whereArgs: [orderId],
+    );
+  }
+
+  /// Order history is retained for 1 month: older orders (and their item
+  /// snapshots) are dropped so the phone never fills up. Product deletion
+  /// never touches order items, so history stays complete until this purge.
+  Future<void> purgeOldOrders() async {
+    final db = await database;
+    final cutoff = nowMs() - 31 * 24 * 3600 * 1000;
+    final old = await db.query('orders', where: 'created_at < ?', whereArgs: [cutoff]);
+    for (final o in old) {
+      await db.delete('order_items', where: 'order_id = ?', whereArgs: [o['id']]);
+    }
+    await db.delete('orders', where: 'created_at < ?', whereArgs: [cutoff]);
   }
 
   Future<void> clearOrderDirty(String id) async {

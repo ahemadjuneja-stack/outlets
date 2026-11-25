@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:provider/provider.dart';
 
 import '../../models.dart';
 import '../../state/catalog_provider.dart';
 import '../../widgets/common.dart';
+import '../settings_screen.dart';
 import 'product_detail_screen.dart';
 
 /// Catalog tab - photo-first gallery in 3 levels:
@@ -59,7 +61,19 @@ class _CatalogScreenState extends State<CatalogScreen> {
         leading: _categoryId == null
             ? null
             : IconButton(icon: const Icon(Icons.arrow_back), onPressed: _goUp),
-        actions: const [SyncPill(), SizedBox(width: 2), CartButton()],
+        actions: [
+          const SyncPill(),
+          // Small Settings button (Show Price / Show Godown toggles).
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+            ),
+          ),
+          const SizedBox(width: 2),
+          const CartButton(),
+        ],
       ),
       body: PopScope<Object?>(
         canPop: _categoryId == null,
@@ -116,8 +130,8 @@ class _CatalogScreenState extends State<CatalogScreen> {
     return _grid(
       items: subs,
       aspectRatio: 1 / 1, // 1:1 square subcategory thumbnails
-      narrowCount: 3,
-      wideCount: 4,
+      narrowCount: 2, // bigger thumbnails
+      wideCount: 3,
       builder: (s) => ThumbCard(
         photoPath: s.photoPath,
         photoBase64: s.photoBase64,
@@ -129,6 +143,10 @@ class _CatalogScreenState extends State<CatalogScreen> {
 
   // ------------------------------ Level 3 ------------------------------
 
+  /// Products: bigger photo-gallery tiles in their NATURAL aspect ratios
+  /// (16:9, 1:1, 4:3 - whatever each photo is). The full image is always
+  /// visible; tapping opens the swipeable detail view with the variant
+  /// rows.
   Widget _level3(CatalogProvider catalog, Subcategory sub) {
     final products = catalog.catalogProductsOf(sub.id);
     if (products.isEmpty) {
@@ -138,27 +156,37 @@ class _CatalogScreenState extends State<CatalogScreen> {
         subtitle: 'Products may be out of stock or not added yet.\nManage them from the Godown tab.',
       );
     }
-    return _grid(
-      items: products,
-      aspectRatio: 16 / 9, // 16:9 product thumbnails
-      narrowCount: 2,
-      wideCount: 3,
-      builder: (p) => ThumbCard(
-        photoPath: p.photoPath,
-        photoBase64: p.photoBase64,
-        label: p.name,
-        onTap: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => ProductDetailScreen(
-                products: products,
-                initialIndex: products.indexOf(p),
-                title: sub.name,
-              ),
-            ),
-          );
-        },
-      ),
+    return LayoutBuilder(
+      builder: (context, cons) {
+        final count = cons.maxWidth > 840 ? 3 : 2;
+        return MasonryGridView.count(
+          padding: const EdgeInsets.all(14),
+          crossAxisCount: count,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 14,
+          itemCount: products.length,
+          itemBuilder: (_, i) {
+            final p = products[i];
+            return NaturalGalleryCard(
+              photoPath: p.photoPath,
+              photoBase64: p.photoBase64,
+              label: p.name,
+              sublabel: p.variants.isNotEmpty ? '${p.variants.length} variants' : null,
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ProductDetailScreen(
+                      products: products,
+                      initialIndex: i,
+                      title: sub.name,
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
     );
   }
 
