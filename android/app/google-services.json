@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "000000000000",
-    "project_id": "outlet-placeholder",
-    "storage_bucket": "outlet-placeholder.appspot.com"
+    "project_number": "633701126080",
+    "project_id": "outlets-4616d",
+    "storage_bucket": "outlets-4616d.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+        "mobilesdk_app_id": "1:633701126080:android:d31d1d801ced04a2fc8225",
         "android_client_info": {
           "package_name": "com.outlet.app"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyD-000000000000000000000000000000"
+          "current_key": "AIzaSyDTfv9PjdWH7nq1Kr49i2OKhmvO-bz0Vs0"
         }
       ],
       "services": {
