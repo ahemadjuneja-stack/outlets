@@ -13,6 +13,12 @@ build/
 android/local.properties
 android/key.properties
 android/app/*.jks
+# The ONE permanent release keystore: committed on purpose so EVERY CI
+# build is signed with the SAME key - Android then updates the app in
+# place (no uninstall, login and data survive). All future builds must
+# keep signing with exactly this key.
+!android/key.properties
+!android/app/outlet-release.jks
 android/.gradle/
 android/app/.cxx/
 android/.kotlin/

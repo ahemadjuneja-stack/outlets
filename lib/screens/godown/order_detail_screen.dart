@@ -12,13 +12,15 @@ import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
 /// Full order view for packing: customer details (with their note /
-/// instructions), and every selected item with its photo. Tapping an item
-/// photo opens a full-screen viewer where order images can be swiped
-/// through smoothly. Each item carries a red OUT OF STOCK toggle: for a
-/// multi-variant image (e.g. A and B in one photo) pressing it keeps the
-/// other variants active in the catalog and marks THIS one out of stock in
-/// red - pressing it again returns it to In Stock. Out-of-stock items can
-/// also be deleted from the order.
+/// instructions), and every ordered item in the same comfortable size
+/// box the customer sees - big text, photo at its NATURAL ratio
+/// (Pinterest style, any aspect fits). The red OUT OF STOCK toggle sits
+/// INSIDE the photo (top-right), not below it. Tapping a photo opens a
+/// full-screen viewer where order images can be swiped through
+/// smoothly. For a multi-variant image (e.g. A and B in one photo)
+/// pressing the toggle keeps the other variants active in the catalog
+/// and marks THIS one out of stock in red - pressing it again returns it
+/// to In Stock. Out-of-stock items can also be deleted from the order.
 class OrderDetailScreen extends StatefulWidget {
   final String orderId;
   const OrderDetailScreen({super.key, required this.orderId});
@@ -230,60 +232,64 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Large photo: tap to open the swipeable full-screen viewer.
-          GestureDetector(
+          // Photo at its NATURAL aspect ratio (Pinterest style - any
+          // ratio fits) with the red stock toggle INSIDE the photo.
+          // Tap (outside the toggle) opens the full-screen viewer.
+          NaturalPhoto(
+            photoBase64: it.photoBase64,
             onTap: () => _openViewer(it),
-            child: AspectRatio(
-              aspectRatio: 16 / 9,
-              child: SyncedImage(photoBase64: it.photoBase64),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        (label.isNotEmpty) ? '${it.name}  •  $label' : it.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-                      ),
-                    ),
-                    if (it.dbId != null)
-                      IconButton(
-                        tooltip: 'Remove this item',
-                        icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 26),
-                        onPressed: () => _deleteItem(it),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    if (showPrice)
-                      Text('${money(it.rate)}  x  ${it.qty}',
-                          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: AppColors.accent))
-                    else
-                      Text('Qty  x  ${it.qty}',
-                          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
-                    const Spacer(),
-                    if (showPrice)
-                      Text(money(it.rate * it.qty),
-                          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                // Red OUT OF STOCK toggle for this item's variant.
-                if (label.isNotEmpty)
-                  _stockToggle(
+            overlay: label.isNotEmpty
+                ? _stockChip(
                     product: product,
                     label: label,
                     isOut: isVariantOut || wholeOut,
                     alreadyWholeOut: wholeOut,
+                  )
+                : null,
+          ),
+          // The same comfortable customer-size box: big, clear text of
+          // what the customer ordered.
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        (label.isNotEmpty) ? '${it.name}  •  $label' : it.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 19.5, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        showPrice
+                            ? '${money(it.rate)}  x  ${it.qty}'
+                            : 'Qty  x  ${it.qty}',
+                        style: TextStyle(
+                          fontSize: 17.5,
+                          fontWeight: FontWeight.w800,
+                          color: showPrice ? AppColors.accent : AppColors.text,
+                        ),
+                      ),
+                      if (showPrice) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          'Total  ${money(it.rate * it.qty)}',
+                          style: const TextStyle(fontSize: 15.5, color: AppColors.textDim),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (it.dbId != null)
+                  IconButton(
+                    tooltip: 'Remove this item',
+                    icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 28),
+                    onPressed: () => _deleteItem(it),
                   ),
               ],
             ),
@@ -293,10 +299,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     );
   }
 
-  /// Red toggle button. Pressing it marks this item's variant OUT OF STOCK
-  /// in red in the catalog (the other variants of the same image stay
-  /// active); pressing it again returns the variant to IN STOCK.
-  Widget _stockToggle({
+  /// Red toggle chip placed INSIDE the photo (top-right). Pressing it
+  /// marks this item's variant OUT OF STOCK in red in the catalog (the
+  /// other variants of the same image stay active); pressing it again
+  /// returns the variant to IN STOCK.
+  Widget _stockChip({
     required Product? product,
     required String label,
     required bool isOut,
@@ -305,41 +312,49 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     final enabled = product != null && !alreadyWholeOut;
     return Opacity(
       opacity: enabled ? 1.0 : 0.55,
-      child: OutlinedButton.icon(
-        style: OutlinedButton.styleFrom(
-          backgroundColor: isOut ? AppColors.danger : Colors.transparent,
-          foregroundColor: isOut ? Colors.black : AppColors.danger,
-          side: const BorderSide(color: AppColors.danger, width: 1.6),
-          minimumSize: const Size.fromHeight(46),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-        onPressed: enabled
-            ? () async {
-                await context.read<CatalogProvider>().setVariantStockOut(
-                      product!.id,
-                      label,
-                      !isOut,
-                    );
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                    content: Text(isOut
-                        ? '"$label" is back IN STOCK in the catalog'
-                        : '"$label" marked OUT OF STOCK in the catalog'),
-                  ));
+      child: Material(
+        color: isOut ? AppColors.danger : AppColors.barOverlay,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: enabled
+              ? () async {
+                  await context.read<CatalogProvider>().setVariantStockOut(
+                        product!.id,
+                        label,
+                        !isOut,
+                      );
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text(isOut
+                          ? '"$label" is back IN STOCK in the catalog'
+                          : '"$label" marked OUT OF STOCK in the catalog'),
+                    ));
+                  }
                 }
-              }
-            : null,
-        icon: Icon(
-          isOut ? Icons.close : Icons.block,
-          size: 22,
-          color: isOut ? Colors.black : AppColors.danger,
-        ),
-        label: Text(
-          isOut ? 'OUT OF STOCK  •  tap to restore' : 'Out of Stock',
-          style: TextStyle(
-            fontSize: 14.5,
-            fontWeight: FontWeight.w800,
-            color: isOut ? Colors.black : AppColors.danger,
+              : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isOut ? Icons.close : Icons.block,
+                  size: 16,
+                  color: isOut ? Colors.black : AppColors.danger,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  isOut ? 'OUT OF STOCK' : 'Out of Stock',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.4,
+                    color: isOut ? Colors.black : AppColors.danger,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -387,8 +402,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 }
 
 /// Full-screen order image viewer: swipe left/right through the order's
-/// images smoothly, pinch to zoom, double-tap to zoom. A caption bar
-/// shows which item (name, variant, qty) you are looking at.
+/// images smoothly, pinch to zoom, double-tap to zoom. While a photo is
+/// zoomed the page swipe is FROZEN so the photo stays locked on screen
+/// until the user zooms back out. A caption bar shows which item (name,
+/// variant, qty) you are looking at.
 class _OrderImageViewer extends StatefulWidget {
   final List<OrderItem> items;
   final int initialIndex;
@@ -402,6 +419,8 @@ class _OrderImageViewer extends StatefulWidget {
 class _OrderImageViewerState extends State<_OrderImageViewer> {
   late final PageController _controller;
   late int _index;
+  final Map<int, TransformationController> _zoomControllers = {};
+  bool _viewerLocked = false;
 
   @override
   void initState() {
@@ -413,6 +432,9 @@ class _OrderImageViewerState extends State<_OrderImageViewer> {
   @override
   void dispose() {
     _controller.dispose();
+    for (final c in _zoomControllers.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -432,17 +454,40 @@ class _OrderImageViewerState extends State<_OrderImageViewer> {
           Expanded(
             child: PageView.builder(
               controller: _controller,
+              // Frozen while the visible photo is zoomed (lock fix).
+              physics: _viewerLocked
+                  ? const NeverScrollableScrollPhysics()
+                  : const PageScrollPhysics(),
               itemCount: widget.items.length,
-              onPageChanged: (i) => setState(() => _index = i),
+              onPageChanged: (i) {
+                _zoomControllers[_index]?.value = Matrix4.identity();
+                setState(() {
+                  _index = i;
+                  _viewerLocked = false;
+                });
+              },
               itemBuilder: (_, i) {
                 final cur = widget.items[i];
-                return InteractiveViewer(
-                  minScale: 1.0,
-                  maxScale: 5.0,
-                  child: Center(
-                    child: SyncedImage(
-                      photoBase64: cur.photoBase64,
-                      fit: BoxFit.contain,
+                final controller =
+                    _zoomControllers.putIfAbsent(i, TransformationController.new);
+                return Container(
+                  color: AppColors.photoBg,
+                  child: ClipRect(
+                    child: Center(
+                      child: ZoomablePhoto(
+                        controller: controller,
+                        onLockChanged: i == _index
+                            ? (locked) {
+                                if (mounted && _viewerLocked != locked) {
+                                  setState(() => _viewerLocked = locked);
+                                }
+                              }
+                            : null,
+                        child: SyncedImage(
+                          photoBase64: cur.photoBase64,
+                          fit: BoxFit.contain,
+                        ),
+                      ),
                     ),
                   ),
                 );

@@ -54,8 +54,9 @@ class SyncedImage extends StatelessWidget {
   }
 }
 
-/// Photo-first card used across the catalog grids. Photo fills the card,
-/// a solid (non-cluttered) name bar sits at the bottom, clean border.
+/// Photo-first card used across the catalog grids. The photo is CLEAN
+/// (nothing written on it); the name sits in a solid bar BELOW the
+/// thumbnail, so the image is never covered by text.
 class ThumbCard extends StatelessWidget {
   final String? photoPath;
   final String? photoBase64;
@@ -83,30 +84,34 @@ class ThumbCard extends StatelessWidget {
       ),
       child: InkWell(
         onTap: onTap,
-        child: Stack(
-          fit: StackFit.expand,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SyncedImage(photoPath: photoPath, photoBase64: photoBase64),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Container(
-                color: AppColors.barOverlay,
-                padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.text,
-                  ),
+            // CLEAN thumbnail - no text over the photo.
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  SyncedImage(photoPath: photoPath, photoBase64: photoBase64),
+                  if (badge != null) Positioned(top: 10, right: 10, child: badge!),
+                ],
+              ),
+            ),
+            // Name bar BELOW the thumbnail (outside the photo).
+            Container(
+              color: AppColors.barOverlay,
+              padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.text,
                 ),
               ),
             ),
-            if (badge != null) Positioned(top: 10, right: 10, child: badge!),
           ],
         ),
       ),
@@ -483,6 +488,236 @@ class OutOfStockBadge extends StatelessWidget {
       child: const Text(
         'OUT OF STOCK',
         style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900, color: Colors.black),
+      ),
+    );
+  }
+}
+
+/// A photo shown at its NATURAL aspect ratio (Pinterest style: any ratio -
+/// 16:9, 1:1, 4:3 - simply fits, nothing is cropped or squeezed), with an
+/// optional small overlay button INSIDE the photo (top-right) and an
+/// optional tap action. The image header is decoded once to learn its
+/// ratio, so the widget sizes itself correctly.
+class NaturalPhoto extends StatefulWidget {
+  final String? photoPath;
+  final String? photoBase64;
+  /// Small button placed INSIDE the photo (top-right), e.g. the red
+  /// Out of Stock toggle. Its taps do NOT trigger [onTap].
+  final Widget? overlay;
+  final VoidCallback? onTap;
+  final BoxFit fit;
+
+  const NaturalPhoto({
+    super.key,
+    this.photoPath,
+    this.photoBase64,
+    this.overlay,
+    this.onTap,
+    this.fit = BoxFit.contain,
+  });
+
+  @override
+  State<NaturalPhoto> createState() => _NaturalPhotoState();
+}
+
+class _NaturalPhotoState extends State<NaturalPhoto> {
+  double? _aspect;
+
+  @override
+  void initState() {
+    super.initState();
+    _measureImage();
+  }
+
+  @override
+  void didUpdateWidget(NaturalPhoto old) {
+    super.didUpdateWidget(old);
+    if (old.photoPath != widget.photoPath ||
+        old.photoBase64 != widget.photoBase64) {
+      _aspect = null;
+      _measureImage();
+    }
+  }
+
+  void _measureImage() {
+    ImageProvider? provider;
+    if (widget.photoPath != null && widget.photoPath!.isNotEmpty) {
+      final f = File(ImageStore.absPathOf(widget.photoPath!));
+      if (f.existsSync()) provider = FileImage(f);
+    }
+    if (provider == null && widget.photoBase64 != null && widget.photoBase64!.isNotEmpty) {
+      try {
+        provider = MemoryImage(base64Decode(widget.photoBase64!));
+      } catch (_) {}
+    }
+    if (provider == null) {
+      if (mounted) setState(() => _aspect = 1.0);
+      return;
+    }
+    late ImageStream stream;
+    try {
+      stream = provider.resolve(const ImageConfiguration());
+    } catch (_) {
+      return;
+    }
+    late ImageStreamListener listener;
+    listener = ImageStreamListener((info, _) {
+      final w = info.image.width;
+      final h = info.image.height;
+      var a = w > 0 && h > 0 ? w / h : 1.0;
+      if (a < 0.62) a = 0.62;
+      if (a > 2.2) a = 2.2;
+      if (mounted) setState(() => _aspect = a);
+      stream.completer?.removeListener(listener);
+    }, onError: (_, __) {});
+    stream.completer?.addListener(listener);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final aspect = _aspect ?? 1.0;
+    return LayoutBuilder(
+      builder: (context, cons) {
+        final height = cons.maxWidth / aspect;
+        return GestureDetector(
+          onTap: widget.onTap,
+          child: SizedBox(
+            height: height,
+            width: double.infinity,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                SyncedImage(
+                  photoPath: widget.photoPath,
+                  photoBase64: widget.photoBase64,
+                  fit: widget.fit,
+                ),
+                if (widget.overlay != null)
+                  Positioned(top: 10, right: 10, child: widget.overlay!),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Photo with smooth double-tap zoom + pinch-to-zoom that STAYS LOCKED
+/// in place while zoomed: [onLockChanged] reports true while the photo
+/// is zoomed (or animating a zoom in), so the parent can freeze the
+/// page-swipe (e.g. PageView physics) until the user zooms back out -
+/// the neighbouring image can never slide in over a zoomed photo.
+///
+/// - The photo fits ANY aspect ratio (BoxFit.contain), never touching
+///   borders or buttons.
+/// - At 1x the pan recognizers stay off, so horizontal swiping between
+///   photos remains perfectly smooth.
+class ZoomablePhoto extends StatefulWidget {
+  final Widget child;
+  final TransformationController controller;
+  final double doubleTapZoom;
+  final ValueChanged<bool>? onLockChanged;
+
+  const ZoomablePhoto({
+    super.key,
+    required this.child,
+    required this.controller,
+    this.doubleTapZoom = 2.6,
+    this.onLockChanged,
+  });
+
+  @override
+  State<ZoomablePhoto> createState() => _ZoomablePhotoState();
+}
+
+class _ZoomablePhotoState extends State<ZoomablePhoto>
+    with SingleTickerProviderStateMixin {
+  static const Duration _kZoomDuration = Duration(milliseconds: 220);
+
+  TapDownDetails? _lastDoubleTap;
+  bool _zoomed = false;
+  AnimationController? _anim;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncZoomState);
+  }
+
+  @override
+  void didUpdateWidget(ZoomablePhoto old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      old.controller.removeListener(_syncZoomState);
+      widget.controller.addListener(_syncZoomState);
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim?.dispose();
+    widget.controller.removeListener(_syncZoomState);
+    super.dispose();
+  }
+
+  void _syncZoomState() {
+    final z = widget.controller.value.getMaxScaleOnAxis() > 1.01;
+    if (z != _zoomed) {
+      _zoomed = z;
+      widget.onLockChanged?.call(z);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Matrix4 _matrixFor(Offset pos, double scale) => Matrix4.identity()
+    ..translate(-pos.dx * (scale - 1), -pos.dy * (scale - 1))
+    ..scale(scale);
+
+  /// Smoothly animates between two zoom matrices (double-tap in/out) with
+  /// an ease-out curve.
+  void _animateTo(Matrix4 target, {bool zoomingIn = false}) {
+    _anim?.dispose();
+    if (zoomingIn) widget.onLockChanged?.call(true);
+    final begin = widget.controller.value.clone();
+    final from = begin.storage;
+    final to = target.storage;
+    final controller = AnimationController(vsync: this, duration: _kZoomDuration);
+    _anim = controller;
+    controller.addListener(() {
+      if (!mounted) return;
+      final t = Curves.easeOutCubic.transform(controller.value);
+      final m = List<double>.generate(16, (i) => from[i] + (to[i] - from[i]) * t);
+      widget.controller.value = Matrix4.fromList(m);
+    });
+    controller.forward();
+  }
+
+  void _onDoubleTap() {
+    if (_zoomed) {
+      _animateTo(Matrix4.identity());
+      return;
+    }
+    final pos = _lastDoubleTap?.localPosition ?? Offset.zero;
+    _animateTo(_matrixFor(pos, widget.doubleTapZoom), zoomingIn: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InteractiveViewer(
+      transformationController: widget.controller,
+      minScale: 1.0,
+      maxScale: 5.0,
+      // Pan disabled at 1x so single-finger swipes flow to the PageView;
+      // pinch-to-zoom is always enabled. While zoomed the photo is LOCKED
+      // inside its own area (pan is clamped to the photo's bounds).
+      panEnabled: _zoomed,
+      scaleEnabled: true,
+      onInteractionStart: (_) => _anim?.stop(),
+      child: GestureDetector(
+        onDoubleTapDown: (d) => _lastDoubleTap = d,
+        onDoubleTap: _onDoubleTap,
+        child: widget.child,
       ),
     );
   }

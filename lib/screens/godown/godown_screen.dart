@@ -15,8 +15,9 @@ import 'recently_deleted_screen.dart';
 import '../settings_screen.dart';
 
 /// Godown tab - clean minimal home for shop staff:
-///   1. Orders strip FIRST, with a red badge count of pending orders.
-///   2. 1:1 square icons with short labels: Orders, Inventory,
+///   1. Orders strip FIRST (the ONLY Orders entry), with a red badge
+///      count of pending orders - no second Orders icon below it.
+///   2. 1:1 square icons with short labels: Inventory,
 ///      Edit Name & Photo, Categories.
 ///   3. Recently Deleted at the bottom.
 class GodownScreen extends StatelessWidget {
@@ -67,17 +68,12 @@ class GodownScreen extends StatelessWidget {
           _ordersStrip(context, orders.pendingCount),
           const SizedBox(height: 16),
           // ---------------- 1:1 square icons ----------------
+          // (No Orders tile here - the Orders strip on top already
+          // covers it; showing it twice is confusing.)
           LayoutBuilder(
             builder: (context, cons) {
-              final count = cons.maxWidth > 640 ? 4 : 2;
+              final count = cons.maxWidth > 640 ? 3 : 2;
               final tiles = [
-                _SquareTile(
-                  icon: Icons.receipt_long_outlined,
-                  label: 'Orders',
-                  sublabel: orders.pendingCount > 0 ? '${orders.pendingCount} pending' : null,
-                  sublabelRed: true,
-                  onTap: () => _go(context, const OrdersScreen()),
-                ),
                 _SquareTile(
                   icon: Icons.inventory_2_outlined,
                   label: 'Inventory',

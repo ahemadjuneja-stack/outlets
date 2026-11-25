@@ -8,10 +8,11 @@ import '../../widgets/common.dart';
 import '../settings_screen.dart';
 import 'product_detail_screen.dart';
 
-/// Catalog tab - photo-first gallery in 3 levels:
-///   Level 1: Categories      (9:5 thumbnails)
-///   Level 2: Subcategories   (1:1 thumbnails)
-///   Level 3: Products        (16:9 thumbnails) -> swipe gallery
+/// Catalog tab - photo-first gallery in 3 levels. Category and
+/// subcategory names sit BELOW their thumbnails (clean photos):
+///   Level 1: Categories      (9:5 clean thumbnails)
+///   Level 2: Subcategories   (1:1 clean thumbnails)
+///   Level 3: Products        (natural-ratio gallery) -> swipe gallery
 class CatalogScreen extends StatefulWidget {
   const CatalogScreen({super.key});
 
@@ -104,7 +105,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
   Widget _level1(CatalogProvider catalog) {
     return _grid(
       items: catalog.categories,
-      aspectRatio: 9 / 5, // 9:5 category thumbnails
+      photoAspect: 9 / 5, // 9:5 category thumbnails
       narrowCount: 2,
       wideCount: 3,
       builder: (c) => ThumbCard(
@@ -129,7 +130,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
     }
     return _grid(
       items: subs,
-      aspectRatio: 1 / 1, // 1:1 square subcategory thumbnails
+      photoAspect: 1 / 1, // 1:1 square subcategory thumbnails
       narrowCount: 2, // bigger thumbnails
       wideCount: 3,
       builder: (s) => ThumbCard(
@@ -192,23 +193,33 @@ class _CatalogScreenState extends State<CatalogScreen> {
 
   // ------------------------------ grid --------------------------------
 
+  /// Grid of photo tiles whose name bar sits BELOW the photo (clean
+  /// thumbnails - no text on the image). The tile ratio is computed from
+  /// the photo aspect + the fixed label bar height so the photo is shown
+  /// completely without cropping.
   Widget _grid<T>({
     required List<T> items,
-    required double aspectRatio,
+    required double photoAspect,
     required int narrowCount,
     required int wideCount,
     required Widget Function(T) builder,
   }) {
+    const labelHeight = 40.0; // the name bar below each thumbnail
+    const gap = 14.0;
+    const padding = 14.0;
     return LayoutBuilder(
       builder: (context, cons) {
         final count = cons.maxWidth > 840 ? wideCount : narrowCount;
+        final tileW =
+            (cons.maxWidth - 2 * padding - gap * (count - 1)) / count;
+        final tileH = tileW / photoAspect + labelHeight;
         return GridView.builder(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(padding),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: count,
-            childAspectRatio: aspectRatio,
-            mainAxisSpacing: 14,
-            crossAxisSpacing: 14,
+            childAspectRatio: tileW / tileH,
+            mainAxisSpacing: gap,
+            crossAxisSpacing: gap,
           ),
           itemCount: items.length,
           itemBuilder: (_, i) => builder(items[i]),

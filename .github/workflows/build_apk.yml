@@ -37,8 +37,10 @@ jobs:
           chmod +x android/gradlew
 
       - name: Restore release keystore (optional)
-        # NOTE: `secrets` context is NOT allowed in step-level `if`, so the
-        # emptiness check happens in the shell instead.
+        # The repo carries a permanent release keystore
+        # (android/app/outlet-release.jks + android/key.properties), so
+        # every build is signed with the SAME key. If repo secrets are
+        # ever set they take priority and override the committed files.
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -46,7 +48,11 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "No keystore secrets set - the APK will be debug-signed."
+            if [ -f android/key.properties ] && [ -f android/app/outlet-release.jks ]; then
+              echo "Using the committed release keystore (same signature on every build)."
+            else
+              echo "WARNING: no keystore found - the APK will be debug-signed."
+            fi
             exit 0
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
@@ -81,6 +87,12 @@ jobs:
             every ~12 minutes and on app resume) and pre-downloads the APK.
             Users just tap Install - data and photos are kept, no uninstall
             needed, nothing to configure manually.
+
+            Note for this build: it is signed with the new permanent release
+            key, so Android may refuse to install it over the old app
+            (different signature). Uninstall the old OUTLET once, install
+            this build, and every FUTURE update will install directly over
+            it - login, orders and photos stay safe from then on.
           files: build/app/outputs/flutter-apk/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -7,16 +7,14 @@ import '../../state/cart_provider.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
-const double _kDoubleTapZoom = 2.6;
-const Duration _kZoomDuration = Duration(milliseconds: 220);
-
 /// Left-right swipe gallery of the product photos in a subcategory
 /// (dFolio style: clean photo view, nothing covering the photo).
 ///
 /// - The photo fits ANY aspect ratio inside its area (BoxFit.contain),
 ///   never touching or overlapping the panel, borders or buttons.
-/// - Double-tap zooms into the photo; smooth horizontal swiping between
-///   photos.
+/// - Double-tap zooms into the photo; while zoomed the photo stays
+///   LOCKED on its page - the neighbouring image can never slide in
+///   until the user zooms back out.
 /// - Below the photo: ONE flexible variant list (labels the vendor typed -
 ///   MIX, A, B, C, 1kg, Black, Red...). Every row has its own direct
 ///   - / + controls which add, update or remove that exact variant in the
@@ -41,6 +39,11 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
   late final PageController _controller;
   int _index = 0;
   final Map<int, TransformationController> _zoomControllers = {};
+
+  /// True while the CURRENTLY visible photo is zoomed in: the page swipe
+  /// is frozen so a zoomed photo can never slide away and let the side
+  /// image in (it unlocks as soon as the user zooms back out).
+  bool _viewerLocked = false;
 
   @override
   void initState() {
@@ -106,11 +109,18 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
           Expanded(
             child: PageView.builder(
               controller: _controller,
+              // Frozen while the visible photo is zoomed (lock fix).
+              physics: _viewerLocked
+                  ? const NeverScrollableScrollPhysics()
+                  : const PageScrollPhysics(),
               itemCount: products.length,
               onPageChanged: (i) {
                 // Reset the zoom of the page we are leaving.
                 _zoomControllers[_index]?.value = Matrix4.identity();
-                setState(() => _index = i);
+                setState(() {
+                  _index = i;
+                  _viewerLocked = false;
+                });
               },
               itemBuilder: (_, i) => _photoPage(products[i], i),
             ),
@@ -129,8 +139,16 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       // Clip so a zoomed/panned photo can never bleed onto other pages,
       // the panel or the app borders.
       child: ClipRect(
-        child: _ZoomableImage(
+        child: ZoomablePhoto(
           controller: controller,
+          // Only the page the user is LOOKING AT may freeze the swipe.
+          onLockChanged: i == _index
+              ? (locked) {
+                  if (mounted && _viewerLocked != locked) {
+                    setState(() => _viewerLocked = locked);
+                  }
+                }
+              : null,
           child: SyncedImage(
             photoPath: p.photoPath,
             photoBase64: p.photoBase64,
@@ -311,96 +329,6 @@ class _VariantRow extends StatelessWidget {
         padding: EdgeInsets.zero,
         onPressed: onTap,
         icon: Icon(icon, size: 30, color: AppColors.accent),
-      ),
-    );
-  }
-}
-
-/// Photo that fits ANY aspect ratio (BoxFit.contain, never clipped or
-/// overlapped) with SMOOTH animated double-tap zoom and pinch-to-zoom.
-/// Pinch works at any scale; while at exactly 1x the pan recognizers stay
-/// disabled so horizontal swiping between photos remains perfectly smooth,
-/// and once zoomed in the photo can be panned and pinched freely.
-class _ZoomableImage extends StatefulWidget {
-  final Widget child;
-  final TransformationController controller;
-
-  const _ZoomableImage({required this.child, required this.controller});
-
-  @override
-  State<_ZoomableImage> createState() => _ZoomableImageState();
-}
-
-class _ZoomableImageState extends State<_ZoomableImage>
-    with SingleTickerProviderStateMixin {
-  TapDownDetails? _lastDoubleTap;
-  bool _zoomed = false;
-  AnimationController? _anim;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.addListener(_syncZoomState);
-  }
-
-  @override
-  void dispose() {
-    _anim?.dispose();
-    widget.controller.removeListener(_syncZoomState);
-    super.dispose();
-  }
-
-  void _syncZoomState() {
-    final z = widget.controller.value.getMaxScaleOnAxis() > 1.01;
-    if (z != _zoomed && mounted) setState(() => _zoomed = z);
-  }
-
-  Matrix4 _matrixFor(Offset pos, double scale) => Matrix4.identity()
-    ..translate(-pos.dx * (scale - 1), -pos.dy * (scale - 1))
-    ..scale(scale);
-
-  /// Smoothly animates between two zoom matrices (double-tap in/out) by
-  /// interpolating the matrix entries with an ease-out curve.
-  void _animateTo(Matrix4 target) {
-    _anim?.dispose();
-    final begin = widget.controller.value.clone();
-    final from = begin.storage;
-    final to = target.storage;
-    final controller = AnimationController(vsync: this, duration: _kZoomDuration);
-    _anim = controller;
-    controller.addListener(() {
-      if (!mounted) return;
-      final t = Curves.easeOutCubic.transform(controller.value);
-      final m = List<double>.generate(16, (i) => from[i] + (to[i] - from[i]) * t);
-      widget.controller.value = Matrix4.fromList(m);
-    });
-    controller.forward();
-  }
-
-  void _onDoubleTap() {
-    if (_zoomed) {
-      _animateTo(Matrix4.identity());
-      return;
-    }
-    final pos = _lastDoubleTap?.localPosition ?? Offset.zero;
-    _animateTo(_matrixFor(pos, _kDoubleTapZoom));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return InteractiveViewer(
-      transformationController: widget.controller,
-      minScale: 1.0,
-      maxScale: 5.0,
-      // Pan disabled at 1x so single-finger swipes flow to the PageView;
-      // pinch-to-zoom is always enabled.
-      panEnabled: _zoomed,
-      scaleEnabled: true,
-      onInteractionStart: (_) => _anim?.stop(),
-      child: GestureDetector(
-        onDoubleTapDown: (d) => _lastDoubleTap = d,
-        onDoubleTap: _onDoubleTap,
-        child: widget.child,
       ),
     );
   }

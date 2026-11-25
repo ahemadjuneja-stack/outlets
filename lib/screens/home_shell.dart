@@ -43,6 +43,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) => _boot());
     // Blinkit/WhatsApp-style OTA: keep checking while the app is open.
     _otaTimer = Timer.periodic(const Duration(minutes: 12), (_) => _otaCheck());
+    // Extra retries shortly after launch: phones often connect to the
+    // internet a few seconds after the app opens, and a single early
+    // check would silently fail then wait 12 minutes - that's why the
+    // user had to check manually. These retries close that gap.
+    Timer(const Duration(seconds: 25), (_) => _otaCheck());
+    Timer(const Duration(seconds: 90), (_) => _otaCheck());
   }
 
   @override
