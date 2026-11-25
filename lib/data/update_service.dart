@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
 
@@ -47,21 +48,42 @@ class UpdateService {
   /// Guards so we never stack two update dialogs / two downloads.
   static bool _busy = false;
 
+  /// ETag cache: 304 responses cost nothing against GitHub's rate limit,
+  // so the frequent automatic checks are essentially free.
+  static const String _kEtag = 'ota_github_etag';
+
   static String _apkPath(String docsPath, AppUpdate u) =>
       '$docsPath/updates/outlet-${u.versionCode}.apk';
 
-  static Future<AppUpdate?> fetchLatest() async {
+  static Future<AppUpdate?> fetchLatest({bool forceRefresh = false}) async {
     // 1) GitHub Releases - the automatic path (CI creates a release on
     //    every push to main, so this is always current).
     try {
+      String? etag;
+      if (!forceRefresh) {
+        try {
+          etag = (await SharedPreferences.getInstance()).getString(_kEtag);
+        } catch (_) {}
+      }
       final r = await Dio().get(
         _ghLatest,
         options: Options(
-          headers: {'Accept': 'application/vnd.github+json'},
+          headers: {
+            'Accept': 'application/vnd.github+json',
+            if (etag != null) 'If-None-Match': etag,
+          },
+          validateStatus: (s) => s == 200 || s == 304,
           receiveTimeout: const Duration(seconds: 20),
         ),
       );
+      if (r.statusCode == 304) return null; // nothing changed since last check
       if (r.statusCode == 200 && r.data is Map) {
+        final newEtag = r.headers.value('etag');
+        if (newEtag != null && newEtag.isNotEmpty) {
+          try {
+            await (await SharedPreferences.getInstance()).setString(_kEtag, newEtag);
+          } catch (_) {}
+        }
         final d = r.data as Map;
         final tag = (d['tag_name'] ?? '').toString();
         final build =
@@ -111,8 +133,8 @@ class UpdateService {
     }
   }
 
-  static Future<AppUpdate?> hasNewer() async {
-    final latest = await fetchLatest();
+  static Future<AppUpdate?> hasNewer({bool forceRefresh = false}) async {
+    final latest = await fetchLatest(forceRefresh: forceRefresh);
     if (latest == null) return null;
     final info = await PackageInfo.fromPlatform();
     final installed = int.tryParse(info.buildNumber) ?? 0;
@@ -163,11 +185,11 @@ class UpdateService {
 /// pre-downloads the APK, then shows a ready-to-install prompt.
 /// Called on app start, periodically and on app resume - safe to call
 /// repeatedly, it never stacks dialogs.
-Future<void> backgroundUpdateCheck(BuildContext context) async {
+Future<void> backgroundUpdateCheck(BuildContext context, {bool forceRefresh = false}) async {
   if (UpdateService._busy) return;
   UpdateService._busy = true;
   try {
-    final update = await UpdateService.hasNewer();
+    final update = await UpdateService.hasNewer(forceRefresh: forceRefresh);
     if (update == null) return;
     await UpdateService.preDownload(update); // silent, ignore failures
     if (!context.mounted) return;
@@ -181,9 +203,10 @@ Future<void> backgroundUpdateCheck(BuildContext context) async {
   }
 }
 
-/// Manual check from the Godown menu - same flow, same dialog.
+/// Manual check from the Godown menu - bypasses the ETag cache so it
+/// always talks to GitHub fresh.
 Future<void> checkForUpdateAndPrompt(BuildContext context) =>
-    backgroundUpdateCheck(context);
+    backgroundUpdateCheck(context, forceRefresh: true);
 
 class _UpdateDialog extends StatefulWidget {
   final AppUpdate update;
