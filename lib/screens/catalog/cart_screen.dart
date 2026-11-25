@@ -153,7 +153,7 @@ class _CartScreenState extends State<CartScreen> {
                 const SizedBox(height: 6),
                 Text(
                   showPrice ? '${money(it.rate)}  x  ${it.qty}' : 'Qty  ${it.qty}',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
                     color: showPrice ? AppColors.accent : AppColors.text,
