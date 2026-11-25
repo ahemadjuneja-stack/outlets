@@ -117,7 +117,7 @@ class AppTheme {
         labelStyle: const TextStyle(color: AppColors.textDim, fontSize: 16),
         errorStyle: const TextStyle(color: AppColors.danger, fontSize: 13.5),
       ),
-      dialogTheme: const DialogTheme(
+      dialogTheme: const DialogThemeData(
         backgroundColor: AppColors.surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(20))),

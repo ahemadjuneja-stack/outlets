@@ -1,4 +1,5 @@
-import 'package:flutter/foundation.dart';
+// hide Category: clashes with our own Category model class below.
+import 'package:flutter/foundation.dart' hide Category;
 
 import '../data/local_db.dart';
 import '../data/sync_service.dart';

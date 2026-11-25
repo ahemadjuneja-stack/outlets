@@ -13,8 +13,14 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.outlet.app"
-    compileSdk = 34
-    ndkVersion = flutter.ndkVersion
+    compileSdk = 36
+    // Local sandbox builds use an NDK extracted outside the SDK dir
+    // (OUTLET_NDK_PATH env var); CI/normal machines resolve by version.
+    if (System.getenv("OUTLET_NDK_PATH") != null) {
+        ndkPath = System.getenv("OUTLET_NDK_PATH")
+    } else {
+        ndkVersion = flutter.ndkVersion
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -27,10 +33,17 @@ android {
 
     defaultConfig {
         applicationId = "com.outlet.app"
-        minSdk = 23
-        targetSdk = 34
+        minSdkVersion = flutter.minSdkVersion
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    // AGP 9 lint (lintVital) crashes on JDK 17 (List.removeLast is a
+    // Java 21 API) - skip release lint, it adds no value for this app.
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     signingConfigs {

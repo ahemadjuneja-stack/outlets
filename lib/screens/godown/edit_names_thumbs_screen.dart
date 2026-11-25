@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 
 import '../../app_theme.dart';
 import '../../data/image_store.dart';
-import '../../models.dart';
 import '../../state/catalog_provider.dart';
 import '../../widgets/common.dart';
 

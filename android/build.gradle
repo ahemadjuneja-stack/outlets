@@ -5,12 +5,33 @@ allprojects {
     }
 }
 
-rootProject.buildDir = "../build"
+// Sandbox builds redirect intermediates/APK to a large external mount
+// (the sandbox root fs is tiny); CI keeps the default ../build.
+def outletBuildDir = System.getenv("OUTLET_BUILD_DIR")
+rootProject.buildDir = outletBuildDir != null ? outletBuildDir : "../build"
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
 subprojects {
     project.evaluationDependsOn(":app")
+}
+
+// AGP 9's lint (lintVitalAnalyzeRelease) crashes on JDK 17 with
+// NoSuchMethodError (List.removeLast is a Java 21 API). Release lint
+// adds no value for this Flutter app, so disable it everywhere - this
+// also keeps the GitHub Actions build (JDK 17) green.
+subprojects {
+    plugins.withId("com.android.library") {
+        // AGP 9 lint crashes on JDK 17 (see comment above) - skip it.
+        android.lint {
+            checkReleaseBuilds = false
+            abortOnError = false
+        }
+        // Sandbox builds: use the externally extracted NDK when provided.
+        if (System.getenv("OUTLET_NDK_PATH") != null) {
+            android.ndkPath = System.getenv("OUTLET_NDK_PATH")
+        }
+    }
 }
 
 tasks.register("clean", Delete) {
