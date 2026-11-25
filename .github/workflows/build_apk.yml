@@ -37,13 +37,18 @@ jobs:
           chmod +x android/gradlew
 
       - name: Restore release keystore (optional)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        # NOTE: `secrets` context is NOT allowed in step-level `if`, so the
+        # emptiness check happens in the shell instead.
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "No keystore secrets set - the APK will be debug-signed."
+            exit 0
+          fi
           echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
           cat > android/key.properties <<EOF
           storePassword=$STORE_PASSWORD
