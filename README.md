@@ -83,7 +83,8 @@ Photos sync as downscaled JPEG (base64) inside the Firestore documents (max ~900
 
 1. **Install Flutter** (stable channel) - https://docs.flutter.dev/get-started/install
 2. **Create a Firebase project** at https://console.firebase.google.com
-3. **Add an Android app** with package name exactly `com.outlet.app`, then download `google-services.json` and **replace** the placeholder at `android/app/google-services.json`.
+3. **Add an Android app** with package name exactly `com.outlet.app`, then download `google-services.json` and place it at `android/app/google-services.json`.
+   > This repository already contains the real `google-services.json` for the `outlets-4616d` Firebase project, so builds work out of the box. Replace it only if you switch to your own Firebase project.
 4. In Firebase console enable **Authentication -> Email/Password**.
 5. **Create a Firestore database** (production mode).
 6. **Deploy the security rules**: paste the contents of `firestore.rules` into Firestore -> Rules (or run `firebase deploy --only firestore:rules` with the Firebase CLI).
