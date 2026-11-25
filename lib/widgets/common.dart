@@ -1,0 +1,309 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../app_theme.dart';
+import '../data/image_store.dart';
+import '../data/sync_service.dart';
+import '../state/cart_provider.dart';
+
+/// Shows a photo either from the app's private file (preferred) or from the
+/// synced base64 copy that came from another device.
+class SyncedImage extends StatelessWidget {
+  final String? photoPath;
+  final String? photoBase64;
+  final BoxFit fit;
+  final double? width;
+  final double? height;
+
+  const SyncedImage({
+    super.key,
+    this.photoPath,
+    this.photoBase64,
+    this.fit = BoxFit.cover,
+    this.width,
+    this.height,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    Widget? child;
+    if (photoPath != null && photoPath!.isNotEmpty) {
+      final f = File(ImageStore.absPathOf(photoPath!));
+      if (f.existsSync()) {
+        child = Image.file(f, fit: fit, width: width, height: height);
+      }
+    }
+    if (child == null && photoBase64 != null && photoBase64!.isNotEmpty) {
+      try {
+        child = Image.memory(base64Decode(photoBase64!), fit: fit, width: width, height: height);
+      } catch (_) {}
+    }
+    if (child == null) {
+      return Container(
+        width: width,
+        height: height,
+        color: AppColors.photoBg,
+        alignment: Alignment.center,
+        child: const Icon(Icons.image_outlined, size: 42, color: AppColors.textDim),
+      );
+    }
+    return child;
+  }
+}
+
+/// Photo-first card used across the catalog grids. Photo fills the card,
+/// a solid (non-cluttered) name bar sits at the bottom, clean border.
+class ThumbCard extends StatelessWidget {
+  final String? photoPath;
+  final String? photoBase64;
+  final String label;
+  final Widget? badge;
+  final VoidCallback? onTap;
+
+  const ThumbCard({
+    super.key,
+    required this.photoPath,
+    required this.photoBase64,
+    required this.label,
+    this.badge,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppColors.border, width: 1.2),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            SyncedImage(photoPath: photoPath, photoBase64: photoBase64),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                color: AppColors.barOverlay,
+                padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.text,
+                  ),
+                ),
+              ),
+            ),
+            if (badge != null) Positioned(top: 10, right: 10, child: badge!),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Big +/- quantity stepper for buzurg-friendly tapping.
+class QtyStepper extends StatelessWidget {
+  final int value;
+  final ValueChanged<int> onChanged;
+  final double size;
+
+  const QtyStepper({super.key, required this.value, required this.onChanged, this.size = 46});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: size + 8,
+      decoration: BoxDecoration(
+        color: AppColors.surface2,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border, width: 1.2),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _btn(Icons.remove, () { if (value > 1) onChanged(value - 1); }),
+          SizedBox(
+            width: size + 6,
+            child: Text(
+              '$value',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+            ),
+          ),
+          _btn(Icons.add, () => onChanged(value + 1)),
+        ],
+      ),
+    );
+  }
+
+  Widget _btn(IconData icon, VoidCallback onTap) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: IconButton(
+        padding: EdgeInsets.zero,
+        onPressed: onTap,
+        icon: Icon(icon, size: 26, color: AppColors.accent),
+      ),
+    );
+  }
+}
+
+/// Simple friendly empty state.
+class EmptyState extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+
+  const EmptyState({super.key, required this.icon, required this.title, this.subtitle});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 34, vertical: 40),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 64, color: AppColors.textDim),
+            const SizedBox(height: 18),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+            ),
+            if (subtitle != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                subtitle!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 15, color: AppColors.textDim, height: 1.4),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Cloud sync status pill for app bars. Tap to force a sync.
+class SyncPill extends StatelessWidget {
+  const SyncPill({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SyncService.I;
+    return AnimatedBuilder(
+      animation: s,
+      builder: (context, _) {
+        final IconData icon;
+        final Color color;
+        if (s.syncing) {
+          icon = Icons.sync;
+          color = AppColors.accent;
+        } else if (s.lastSyncAt != null) {
+          icon = Icons.cloud_done_outlined;
+          color = AppColors.ok;
+        } else {
+          icon = Icons.cloud_off_outlined;
+          color = AppColors.textDim;
+        }
+        return IconButton(
+          tooltip: s.syncing ? 'Syncing...' : 'Sync now',
+          icon: Icon(icon, color: color),
+          onPressed: s.syncing ? null : () => s.run(),
+        );
+      },
+    );
+  }
+}
+
+/// Cart icon with a golden item-count badge.
+class CartButton extends StatelessWidget {
+  const CartButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<CartProvider>(
+      builder: (context, cart, _) {
+        return Stack(
+          alignment: Alignment.center,
+          children: [
+            IconButton(
+              tooltip: 'My Cart',
+              icon: const Icon(Icons.shopping_cart_outlined),
+              onPressed: () => Navigator.of(context).pushNamed('/cart'),
+            ),
+            if (cart.count > 0)
+              Positioned(
+                top: 6,
+                right: 4,
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: const BoxDecoration(color: AppColors.accent, shape: BoxShape.circle),
+                  constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+                  child: Text(
+                    '${cart.count}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.onAccent,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Rounded status chip (NEW = gold, PACKED = green).
+class StatusChip extends StatelessWidget {
+  final bool packed;
+  const StatusChip({super.key, required this.packed});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: packed ? AppColors.ok : AppColors.accent,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        packed ? 'PACKED' : 'NEW',
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.6,
+          color: packed ? Colors.black : AppColors.onAccent,
+        ),
+      ),
+    );
+  }
+}
+
+String timeAgo(int ms) {
+  final d = DateTime.now().millisecondsSinceEpoch - ms;
+  if (d < 60 * 1000) return 'just now';
+  if (d < 3600 * 1000) return '${d ~/ 60000} min ago';
+  if (d < 24 * 3600 * 1000) return '${d ~/ 3600000} hr ago';
+  return '${d ~/ 86400000} days ago';
+}

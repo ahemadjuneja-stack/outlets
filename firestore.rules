@@ -1,0 +1,17 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Each vendor only touches its own subtree (same account on all devices).
+    match /vendors/{vendorId}/{document=**} {
+      allow read, write: if request.auth != null
+                         && request.auth.uid == vendorId;
+    }
+
+    // App-wide OTA update config - read-only for logged-in users.
+    match /app_config/{docId} {
+      allow read: if request.auth != null;
+      allow write: if false; // update from Firebase console / admin SDK only
+    }
+  }
+}

@@ -1,0 +1,191 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../models.dart';
+import '../../state/catalog_provider.dart';
+import '../../widgets/common.dart';
+import 'product_detail_screen.dart';
+
+/// Catalog tab - photo-first gallery in 3 levels:
+///   Level 1: Categories      (9:5 thumbnails)
+///   Level 2: Subcategories   (1:1 thumbnails)
+///   Level 3: Products        (16:9 thumbnails) -> swipe gallery
+class CatalogScreen extends StatefulWidget {
+  const CatalogScreen({super.key});
+
+  @override
+  State<CatalogScreen> createState() => _CatalogScreenState();
+}
+
+class _CatalogScreenState extends State<CatalogScreen> {
+  String? _categoryId;
+  String? _subcategoryId;
+
+  void _goUp() {
+    setState(() {
+      if (_subcategoryId != null) {
+        _subcategoryId = null;
+      } else {
+        _categoryId = null;
+      }
+    });
+  }
+
+  Category? _cat(List<Category> list) {
+    for (final c in list) {
+      if (c.id == _categoryId) return c;
+    }
+    return null;
+  }
+
+  Subcategory? _sub(List<Subcategory> list) {
+    for (final s in list) {
+      if (s.id == _subcategoryId) return s;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final catalog = context.watch<CatalogProvider>();
+    final cat = _cat(catalog.categories);
+    final sub = _sub(catalog.subcategories);
+
+    final title = sub?.name ?? cat?.name ?? 'OUTLET';
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        leading: _categoryId == null
+            ? null
+            : IconButton(icon: const Icon(Icons.arrow_back), onPressed: _goUp),
+        actions: const [SyncPill(), SizedBox(width: 2), CartButton()],
+      ),
+      body: PopScope<Object?>(
+        canPop: _categoryId == null,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop) _goUp();
+        },
+        child: _body(catalog),
+      ),
+    );
+  }
+
+  Widget _body(CatalogProvider catalog) {
+    if (catalog.categories.isEmpty) {
+      return const EmptyState(
+        icon: Icons.storefront_outlined,
+        title: 'Catalog is empty',
+        subtitle: 'Open the Godown tab below, add Categories and Products,\nthen take orders here.',
+      );
+    }
+    if (_categoryId == null) return _level1(catalog);
+    final cat = _cat(catalog.categories)!;
+    if (_subcategoryId == null) return _level2(catalog, cat);
+    return _level3(catalog, _sub(catalog.subcategories)!);
+  }
+
+  // ------------------------------ Level 1 ------------------------------
+
+  Widget _level1(CatalogProvider catalog) {
+    return _grid(
+      items: catalog.categories,
+      aspectRatio: 9 / 5, // 9:5 category thumbnails
+      narrowCount: 2,
+      wideCount: 3,
+      builder: (c) => ThumbCard(
+        photoPath: c.photoPath,
+        photoBase64: c.photoBase64,
+        label: c.name,
+        onTap: () => setState(() => _categoryId = c.id),
+      ),
+    );
+  }
+
+  // ------------------------------ Level 2 ------------------------------
+
+  Widget _level2(CatalogProvider catalog, Category cat) {
+    final subs = catalog.subsOf(cat.id);
+    if (subs.isEmpty) {
+      return const EmptyState(
+        icon: Icons.grid_view_outlined,
+        title: 'No subcategories yet',
+        subtitle: 'Add subcategories from the Godown tab.',
+      );
+    }
+    return _grid(
+      items: subs,
+      aspectRatio: 1 / 1, // 1:1 square subcategory thumbnails
+      narrowCount: 3,
+      wideCount: 4,
+      builder: (s) => ThumbCard(
+        photoPath: s.photoPath,
+        photoBase64: s.photoBase64,
+        label: s.name,
+        onTap: () => setState(() => _subcategoryId = s.id),
+      ),
+    );
+  }
+
+  // ------------------------------ Level 3 ------------------------------
+
+  Widget _level3(CatalogProvider catalog, Subcategory sub) {
+    final products = catalog.catalogProductsOf(sub.id);
+    if (products.isEmpty) {
+      return const EmptyState(
+        icon: Icons.image_outlined,
+        title: 'No products here',
+        subtitle: 'Products may be out of stock or not added yet.\nManage them from the Godown tab.',
+      );
+    }
+    return _grid(
+      items: products,
+      aspectRatio: 16 / 9, // 16:9 product thumbnails
+      narrowCount: 2,
+      wideCount: 3,
+      builder: (p) => ThumbCard(
+        photoPath: p.photoPath,
+        photoBase64: p.photoBase64,
+        label: p.name,
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => ProductDetailScreen(
+                products: products,
+                initialIndex: products.indexOf(p),
+                title: sub.name,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ------------------------------ grid --------------------------------
+
+  Widget _grid<T>({
+    required List<T> items,
+    required double aspectRatio,
+    required int narrowCount,
+    required int wideCount,
+    required Widget Function(T) builder,
+  }) {
+    return LayoutBuilder(
+      builder: (context, cons) {
+        final count = cons.maxWidth > 840 ? wideCount : narrowCount;
+        return GridView.builder(
+          padding: const EdgeInsets.all(14),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: count,
+            childAspectRatio: aspectRatio,
+            mainAxisSpacing: 14,
+            crossAxisSpacing: 14,
+          ),
+          itemCount: items.length,
+          itemBuilder: (_, i) => builder(items[i]),
+        );
+      },
+    );
+  }
+}

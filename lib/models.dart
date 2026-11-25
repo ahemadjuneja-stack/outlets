@@ -1,0 +1,402 @@
+import 'dart:convert';
+import 'dart:math';
+
+/// Generates a reasonably unique local id.
+String newEntityId(String prefix) {
+  final r = Random();
+  return '${prefix}_${DateTime.now().millisecondsSinceEpoch}_${r.nextInt(0x7FFFFFFF).toRadixString(36)}';
+}
+
+int nowMs() => DateTime.now().millisecondsSinceEpoch;
+
+class Category {
+  final String id;
+  String name;
+  String? photoPath; // relative path inside app private storage
+  String? photoBase64; // downscaled copy synced through Firestore
+  int sortIndex;
+  bool deleted;
+  bool dirty;
+  int updatedAt;
+
+  Category({
+    required this.id,
+    required this.name,
+    this.photoPath,
+    this.photoBase64,
+    this.sortIndex = 0,
+    this.deleted = false,
+    this.dirty = false,
+    required this.updatedAt,
+  });
+
+  factory Category.fromMap(Map<String, dynamic> m) => Category(
+        id: m['id'] as String,
+        name: (m['name'] ?? '') as String,
+        photoPath: m['photo_path'] as String?,
+        photoBase64: m['photo_base64'] as String?,
+        sortIndex: (m['sort_index'] as int? ?? 0),
+        deleted: (m['deleted'] as int? ?? 0) == 1,
+        dirty: (m['dirty'] as int? ?? 0) == 1,
+        updatedAt: (m['updated_at'] as int? ?? 0),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'photo_path': photoPath,
+        'photo_base64': photoBase64,
+        'sort_index': sortIndex,
+        'deleted': deleted ? 1 : 0,
+        'dirty': dirty ? 1 : 0,
+        'updated_at': updatedAt,
+      };
+
+  Map<String, dynamic> toRemoteMap() => {
+        'name': name,
+        'photoBase64': photoBase64,
+        'sortIndex': sortIndex,
+        'deleted': deleted,
+        'updatedAt': updatedAt,
+      };
+}
+
+class Subcategory {
+  final String id;
+  final String categoryId;
+  String name;
+  String? photoPath;
+  String? photoBase64;
+  int sortIndex;
+  bool deleted;
+  bool dirty;
+  int updatedAt;
+
+  Subcategory({
+    required this.id,
+    required this.categoryId,
+    required this.name,
+    this.photoPath,
+    this.photoBase64,
+    this.sortIndex = 0,
+    this.deleted = false,
+    this.dirty = false,
+    required this.updatedAt,
+  });
+
+  factory Subcategory.fromMap(Map<String, dynamic> m) => Subcategory(
+        id: m['id'] as String,
+        categoryId: (m['category_id'] ?? '') as String,
+        name: (m['name'] ?? '') as String,
+        photoPath: m['photo_path'] as String?,
+        photoBase64: m['photo_base64'] as String?,
+        sortIndex: (m['sort_index'] as int? ?? 0),
+        deleted: (m['deleted'] as int? ?? 0) == 1,
+        dirty: (m['dirty'] as int? ?? 0) == 1,
+        updatedAt: (m['updated_at'] as int? ?? 0),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'category_id': categoryId,
+        'name': name,
+        'photo_path': photoPath,
+        'photo_base64': photoBase64,
+        'sort_index': sortIndex,
+        'deleted': deleted ? 1 : 0,
+        'dirty': dirty ? 1 : 0,
+        'updated_at': updatedAt,
+      };
+
+  Map<String, dynamic> toRemoteMap() => {
+        'categoryId': categoryId,
+        'name': name,
+        'photoBase64': photoBase64,
+        'sortIndex': sortIndex,
+        'deleted': deleted,
+        'updatedAt': updatedAt,
+      };
+}
+
+class Product {
+  final String id;
+  final String subcategoryId;
+  String name;
+  double rate;
+  List<String> sizes; // whatever custom sizes the vendor typed
+  List<String> variants; // free-text variants typed by the vendor
+  String? photoPath;
+  String? photoBase64;
+  bool stockOut;
+  bool deleted;
+  bool dirty;
+  int updatedAt;
+
+  Product({
+    required this.id,
+    required this.subcategoryId,
+    required this.name,
+    required this.rate,
+    this.sizes = const [],
+    this.variants = const [],
+    this.photoPath,
+    this.photoBase64,
+    this.stockOut = false,
+    this.deleted = false,
+    this.dirty = false,
+    required this.updatedAt,
+  });
+
+  static List<String> _list(String? json) {
+    if (json == null || json.isEmpty) return const [];
+    try {
+      final l = jsonDecode(json);
+      if (l is List) return l.map((e) => e.toString()).toList();
+    } catch (_) {}
+    return const [];
+  }
+
+  factory Product.fromMap(Map<String, dynamic> m) => Product(
+        id: m['id'] as String,
+        subcategoryId: (m['subcategory_id'] ?? '') as String,
+        name: (m['name'] ?? '') as String,
+        rate: (m['rate'] as num? ?? 0).toDouble(),
+        sizes: _list(m['sizes'] as String?),
+        variants: _list(m['variants'] as String?),
+        photoPath: m['photo_path'] as String?,
+        photoBase64: m['photo_base64'] as String?,
+        stockOut: (m['stock_out'] as int? ?? 0) == 1,
+        deleted: (m['deleted'] as int? ?? 0) == 1,
+        dirty: (m['dirty'] as int? ?? 0) == 1,
+        updatedAt: (m['updated_at'] as int? ?? 0),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'subcategory_id': subcategoryId,
+        'name': name,
+        'rate': rate,
+        'sizes': jsonEncode(sizes),
+        'variants': jsonEncode(variants),
+        'photo_path': photoPath,
+        'photo_base64': photoBase64,
+        'stock_out': stockOut ? 1 : 0,
+        'deleted': deleted ? 1 : 0,
+        'dirty': dirty ? 1 : 0,
+        'updated_at': updatedAt,
+      };
+
+  Map<String, dynamic> toRemoteMap() => {
+        'subcategoryId': subcategoryId,
+        'name': name,
+        'rate': rate,
+        'sizes': sizes,
+        'variants': variants,
+        'photoBase64': photoBase64,
+        'stockOut': stockOut,
+        'deleted': deleted,
+        'updatedAt': updatedAt,
+      };
+}
+
+class CartItem {
+  int? dbId;
+  final String productId;
+  final String name;
+  final double rate;
+  final String size;
+  final String variant;
+  int qty;
+  final String? photoBase64;
+
+  CartItem({
+    this.dbId,
+    required this.productId,
+    required this.name,
+    required this.rate,
+    this.size = '',
+    this.variant = '',
+    this.qty = 1,
+    this.photoBase64,
+  });
+
+  factory CartItem.fromMap(Map<String, dynamic> m) => CartItem(
+        dbId: m['id'] as int?,
+        productId: (m['product_id'] ?? '') as String,
+        name: (m['name'] ?? '') as String,
+        rate: (m['rate'] as num? ?? 0).toDouble(),
+        size: (m['size'] ?? '') as String,
+        variant: (m['variant'] ?? '') as String,
+        qty: (m['qty'] as int? ?? 1),
+        photoBase64: m['photo_base64'] as String?,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'product_id': productId,
+        'name': name,
+        'rate': rate,
+        'size': size,
+        'variant': variant,
+        'qty': qty,
+        'photo_base64': photoBase64,
+      };
+}
+
+class OrderItem {
+  int? dbId;
+  final String orderId;
+  final String productId;
+  final String name;
+  final double rate;
+  final String size;
+  final String variant;
+  final int qty;
+  final String? photoBase64;
+
+  OrderItem({
+    this.dbId,
+    required this.orderId,
+    required this.productId,
+    required this.name,
+    required this.rate,
+    this.size = '',
+    this.variant = '',
+    required this.qty,
+    this.photoBase64,
+  });
+
+  factory OrderItem.fromMap(Map<String, dynamic> m) => OrderItem(
+        dbId: m['id'] as int?,
+        orderId: (m['order_id'] ?? '') as String,
+        productId: (m['product_id'] ?? '') as String,
+        name: (m['name'] ?? '') as String,
+        rate: (m['rate'] as num? ?? 0).toDouble(),
+        size: (m['size'] ?? '') as String,
+        variant: (m['variant'] ?? '') as String,
+        qty: (m['qty'] as int? ?? 1),
+        photoBase64: m['photo_base64'] as String?,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'order_id': orderId,
+        'product_id': productId,
+        'name': name,
+        'rate': rate,
+        'size': size,
+        'variant': variant,
+        'qty': qty,
+        'photo_base64': photoBase64,
+      };
+
+  Map<String, dynamic> toRemoteMap() => {
+        'productId': productId,
+        'name': name,
+        'rate': rate,
+        'size': size,
+        'variant': variant,
+        'qty': qty,
+        'photoBase64': photoBase64,
+      };
+}
+
+class Order {
+  final String id;
+  final String customerName;
+  final String shopName;
+  final String city;
+  final String address;
+  final String mobile;
+  String status; // 'new' | 'packed'
+  final double total;
+  final int itemsCount;
+  final int createdAt;
+  int updatedAt;
+  bool dirty;
+  List<OrderItem> items;
+
+  Order({
+    required this.id,
+    required this.customerName,
+    required this.shopName,
+    required this.city,
+    required this.address,
+    required this.mobile,
+    required this.status,
+    required this.total,
+    required this.itemsCount,
+    required this.createdAt,
+    required this.updatedAt,
+    this.dirty = false,
+    this.items = const [],
+  });
+
+  bool get isPacked => status == 'packed';
+
+  factory Order.fromMap(Map<String, dynamic> m, {List<OrderItem> items = const []}) => Order(
+        id: m['id'] as String,
+        customerName: (m['customer_name'] ?? '') as String,
+        shopName: (m['shop_name'] ?? '') as String,
+        city: (m['city'] ?? '') as String,
+        address: (m['address'] ?? '') as String,
+        mobile: (m['mobile'] ?? '') as String,
+        status: (m['status'] ?? 'new') as String,
+        total: (m['total'] as num? ?? 0).toDouble(),
+        itemsCount: (m['items_count'] as int? ?? 0),
+        createdAt: (m['created_at'] as int? ?? 0),
+        updatedAt: (m['updated_at'] as int? ?? 0),
+        dirty: (m['dirty'] as int? ?? 0) == 1,
+        items: items,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'customer_name': customerName,
+        'shop_name': shopName,
+        'city': city,
+        'address': address,
+        'mobile': mobile,
+        'status': status,
+        'total': total,
+        'items_count': itemsCount,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+        'dirty': dirty ? 1 : 0,
+      };
+
+  Map<String, dynamic> toRemoteMap() => {
+        'customerName': customerName,
+        'shopName': shopName,
+        'city': city,
+        'address': address,
+        'mobile': mobile,
+        'status': status,
+        'total': total,
+        'itemsCount': itemsCount,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
+      };
+}
+
+class Tombstone {
+  final int id;
+  final String entityType; // 'category' | 'subcategory' | 'product'
+  final String entityId;
+  final String name;
+  final int deletedAt;
+
+  Tombstone({
+    required this.id,
+    required this.entityType,
+    required this.entityId,
+    required this.name,
+    required this.deletedAt,
+  });
+
+  factory Tombstone.fromMap(Map<String, dynamic> m) => Tombstone(
+        id: m['id'] as int,
+        entityType: (m['entity_type'] ?? '') as String,
+        entityId: (m['entity_id'] ?? '') as String,
+        name: (m['name'] ?? '') as String,
+        deletedAt: (m['deleted_at'] as int? ?? 0),
+      );
+}

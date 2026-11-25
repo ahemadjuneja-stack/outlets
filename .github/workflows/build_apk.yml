@@ -1,0 +1,89 @@
+name: Build & Release APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Ensure Gradle wrapper jar
+        run: |
+          if [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "gradle-wrapper.jar missing - downloading Gradle 8.4 wrapper jar"
+            curl -fsSL -o android/gradle/wrapper/gradle-wrapper.jar \
+              https://raw.githubusercontent.com/gradle/gradle/v8.4.0/gradle/wrapper/gradle-wrapper.jar
+          fi
+          chmod +x android/gradlew
+
+      - name: Restore release keystore (optional)
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          cat > android/key.properties <<EOF
+          storePassword=$STORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Extract version
+        id: ver
+        run: |
+          echo "version=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d '+' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "build=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d '+' -f 2)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}-build${{ steps.ver.outputs.build }}
+          name: OUTLET v${{ steps.ver.outputs.version }} (build ${{ steps.ver.outputs.build }})
+          body: |
+            OUTLET v${{ steps.ver.outputs.version }} - build number ${{ steps.ver.outputs.build }}
+
+            OTA note: after this release, update the Firestore document
+            `app_config/version` like this (use the raw download URL of the
+            APK asset below):
+
+            - latestVersionCode: ${{ steps.ver.outputs.build }}
+            - latestVersionName: "${{ steps.ver.outputs.version }}"
+            - apkDownloadUrl: <raw URL of app-release.apk>
+            - forceUpdate: false
+            - releaseNotes: "What is new in this version..."
+
+            Users will get the in-app update prompt automatically. Data and
+            photos are kept - no uninstall needed.
+          files: build/app/outputs/flutter-apk/app-release.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

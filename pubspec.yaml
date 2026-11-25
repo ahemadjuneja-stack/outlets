@@ -1,0 +1,44 @@
+name: outlet
+description: "OUTLET - offline-first catalog, order-taking and godown order-packing app for vendors."
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Firebase (online ~25%: auth, sync, subscription, OTA config)
+  firebase_core: ^3.6.0
+  firebase_auth: ^5.3.1
+  cloud_firestore: ^5.4.4
+
+  # Offline-first local storage (~75% offline)
+  sqflite: ^2.3.3+1
+  path_provider: ^2.1.4
+  path: ^1.9.0
+  shared_preferences: ^2.3.2
+
+  # Images
+  image_picker: ^1.1.2
+  flutter_image_compress: ^2.2.0
+
+  # App plumbing
+  provider: ^6.1.2
+  intl: ^0.19.0
+  dio: ^5.7.0
+  open_filex: ^4.5.0
+  package_info_plus: ^8.0.2
+  url_launcher: ^6.3.1
+
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

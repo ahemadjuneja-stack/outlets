@@ -1,0 +1,148 @@
+# OUTLET
+
+Offline-first mobile catalog, order-taking and godown/staff order-packing app built with **Flutter + Dart** (a real Android app, not a PWA).
+
+- Deep dark blue theme (`#070D19` background, `#0D182C` cards, clean borders, one golden accent `#F5B942`)
+- Photo-first, minimal gallery look (dFolio inspired) with big buttons for easy use
+- Two bottom tabs only: **Catalog** and **Godown**
+- ~75% offline: everything is stored locally (SQLite), photos live in the app's private storage
+- ~25% online: Firebase Auth + Cloud Firestore sync, subscription control and in-app OTA updates
+
+> Note: instead of hard-coded colors, products have a **free-text Variants** field - the vendor writes whatever applies (Cotton, Silk, Red, Plain...) and the catalog shows exactly those chips. Sizes are free-text too.
+
+---
+
+## Features
+
+| Area | What it does |
+| --- | --- |
+| Catalog L1 | Unlimited categories, 9:5 photo thumbnails |
+| Catalog L2 | Unlimited subcategories, 1:1 square thumbnails |
+| Catalog L3 | Products in 16:9; tap to open a left-right swipe gallery of the subcategory's photos |
+| Product view | Below the photo: rate, custom size chips, custom variant chips, quantity, big Add to Cart |
+| Cart | Customer Name, Shop Name, City, Address, Mobile; saves order locally with a full snapshot (photo, name, rate, size, variant, qty) |
+| Godown - Inventory (+) | Add product with photo (copied to private storage), rate, sizes & variants; mark out-of-stock (removed from active catalog everywhere) or delete |
+| Godown - Categories | Add/delete categories and subcategories |
+| Godown - Edit Names & Photos | Rename categories/subcategories and replace thumbnails |
+| Godown - Customer Orders | Date, customer, shop, city; tap for full packing view with large product photos; New -> Packed flow |
+| Recently Deleted | 30-day recovery of accidentally deleted categories/subcategories/products (local + synced deletes) |
+| Multi-device | Same vendor account on vendor's phone and shop staff's phone - no staff code. Orders taken outside appear for staff to pack |
+| Subscription | `vendors/{uid}/account/main` with `isActive`, `expiryDate`, `maxDevices`, `plan` - ready for future Razorpay |
+| OTA updates | Reads `app_config/version` from Firestore and installs new APKs in-app; local DB and private images survive |
+
+## Project structure
+
+```
+lib/
+  main.dart                     # entry, providers, auth gate
+  app_theme.dart                # dark blue theme + money()
+  models.dart                   # Category, Subcategory, Product, Cart/Order, Tombstone
+  data/
+    local_db.dart               # SQLite (offline-first store)
+    image_store.dart            # private image storage + base64 sync copies
+    sync_service.dart           # Firestore push/pull engine (2-way, LWW)
+    update_service.dart         # in-app OTA update
+  state/
+    auth_provider.dart          # real Firebase email/password auth
+    catalog_provider.dart       # categories/subcategories/products
+    cart_provider.dart          # cart (local)
+    orders_provider.dart        # orders (local-first, synced)
+  screens/
+    login_screen.dart
+    subscription_gate.dart
+    home_shell.dart             # 2 tabs
+    catalog/                    # catalog_screen, product_detail_screen, cart_screen
+    godown/                     # godown_screen, inventory, add_product,
+                                # manage_categories, edit_names_thumbs,
+                                # orders, order_detail, recently_deleted
+  widgets/common.dart           # SyncedImage, ThumbCard, QtyStepper, badges...
+android/                        # Gradle 8.4 / AGP 8.3 / minSdk 23 / targetSdk 34
+.github/workflows/build_apk.yml # CI: build + GitHub Releases
+firestore.rules                 # per-vendor security rules
+```
+
+## Firestore structure
+
+```
+vendors/{vendorId}/account/main     -> { isActive, expiryDate, maxDevices, plan, ... }
+vendors/{vendorId}/devices/{id}     -> { platform, lastSeen }
+vendors/{vendorId}/categories/{id}  -> { name, photoBase64, sortIndex, deleted, updatedAt }
+vendors/{vendorId}/subcategories/{id}
+vendors/{vendorId}/products/{id}    -> { name, rate, sizes[], variants[], photoBase64,
+                                          stockOut, deleted, updatedAt }
+vendors/{vendorId}/orders/{id}      -> { customerName, shopName, city, address, mobile,
+                                          status, total, itemsCount, createdAt, updatedAt }
+vendors/{vendorId}/orders/{id}/items/{n}  -> item snapshot with photoBase64
+app_config/version                  -> { latestVersionCode, latestVersionName,
+                                          apkDownloadUrl, forceUpdate, releaseNotes }
+```
+
+Photos sync as downscaled JPEG (base64) inside the Firestore documents (max ~900px, quality ~72), so no Firebase Storage is needed. Product photos stay small enough to stay well under the 1 MB document limit.
+
+## Setup (first time)
+
+1. **Install Flutter** (stable channel) - https://docs.flutter.dev/get-started/install
+2. **Create a Firebase project** at https://console.firebase.google.com
+3. **Add an Android app** with package name exactly `com.outlet.app`, then download `google-services.json` and **replace** the placeholder at `android/app/google-services.json`.
+4. In Firebase console enable **Authentication -> Email/Password**.
+5. **Create a Firestore database** (production mode).
+6. **Deploy the security rules**: paste the contents of `firestore.rules` into Firestore -> Rules (or run `firebase deploy --only firestore:rules` with the Firebase CLI).
+7. Run the app:
+   ```
+   flutter pub get
+   flutter run
+   ```
+8. Register a vendor account from the app (first account auto-creates a 30-day active trial under `vendors/{uid}/account/main`).
+
+> If the Gradle wrapper jar is missing locally (it is fetched automatically in CI), open the project once in Android Studio or run `gradle wrapper --gradle-version 8.4` inside `android/`.
+
+## Releasing with GitHub Actions
+
+1. Push this project to a GitHub repository; make `main` the default branch.
+2. Every push to `main` builds a release APK and publishes it under **Releases** (`v{version}-build{number}`).
+3. For real release signing (optional), create a keystore and add repository secrets:
+
+   ```
+   keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+   base64 -w0 upload-keystore.jks   # value for KEYSTORE_BASE64
+   ```
+
+   | Secret | Value |
+   | --- | --- |
+   | `KEYSTORE_BASE64` | base64 of the .jks file |
+   | `KEY_ALIAS` | e.g. `upload` |
+   | `KEY_PASSWORD` | key password |
+   | `STORE_PASSWORD` | store password |
+
+   Without secrets the APK is debug-signed (fine for testing/OTA within your own vendor group, but a release keystore is recommended).
+
+## In-app OTA update flow
+
+1. Bump `version:` in `pubspec.yaml` (e.g. `1.0.1+2` - the number after `+` is the version code).
+2. Push to `main`; CI publishes the APK to GitHub Releases.
+3. Copy the **raw download URL** of the released `app-release.apk`.
+4. In Firestore, update `app_config/version`:
+
+   ```
+   latestVersionCode: 2
+   latestVersionName: "1.0.1"
+   apkDownloadUrl: "https://github.com/<you>/<repo>/releases/download/v1.0.1-build2/app-release.apk"
+   forceUpdate: false
+   releaseNotes: "New sizes support and faster sync"
+   ```
+
+5. Vendors get an in-app prompt (or a non-dismissible one when `forceUpdate: true`). The APK installs on top of the existing app - **no uninstall, no data loss** (SQLite database and private images are kept).
+
+## Offline behaviour
+
+- Browsing, order taking, packing, inventory edits - all work offline from SQLite.
+- Orders and edits sync automatically when internet returns (2-minute loop + instant retry after each change).
+- A cached login lets the app open offline; the same account on every device.
+- Product photos are copied into `app_flutter/images/` inside the app's private internal storage, so deleting them from the phone gallery never affects the catalog.
+
+## Notes
+
+- Order flow is deliberately simple: **New -> Packed**.
+- Deleting a category only hides its children - restoring the category brings everything back.
+- Tombstones (Recently Deleted) auto-expire after 30 days and clean up their private image files.
+- The subscription gate blocks the app when `isActive` is false or `expiryDate` has passed (offline users keep working; the check happens when online).

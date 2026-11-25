@@ -1,0 +1,78 @@
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
+
+import '../data/local_db.dart';
+import '../data/sync_service.dart';
+import '../models.dart';
+
+/// Orders are written locally first (offline-safe), then pushed to
+/// Firestore with a full snapshot of every item: photo, name, rate, size,
+/// variant and quantity - so shop staff can pack from the photos even if
+/// the product was edited meanwhile.
+class OrdersProvider extends ChangeNotifier {
+  List<Order> orders = [];
+
+  int get newCount => orders.where((o) => o.status == 'new').length;
+
+  Future<void> reload() async {
+    orders = await LocalDb.I.allOrders();
+    notifyListeners();
+  }
+
+  String _orderNumber() {
+    final r = Random();
+    final stamp = DateFormat('yyMMddHHmm').format(DateTime.now());
+    return 'ORD$stamp${r.nextInt(90) + 10}';
+  }
+
+  Future<String> placeOrder({
+    required String customerName,
+    required String shopName,
+    required String city,
+    required String address,
+    required String mobile,
+    required List<CartItem> cartItems,
+  }) async {
+    final id = _orderNumber();
+    final now = nowMs();
+    final total = cartItems.fold<double>(0.0, (a, i) => a + i.rate * i.qty);
+    final order = Order(
+      id: id,
+      customerName: customerName.trim(),
+      shopName: shopName.trim(),
+      city: city.trim(),
+      address: address.trim(),
+      mobile: mobile.trim(),
+      status: 'new',
+      total: total,
+      itemsCount: cartItems.length,
+      createdAt: now,
+      updatedAt: now,
+      dirty: true,
+      items: cartItems
+          .map((c) => OrderItem(
+                orderId: id,
+                productId: c.productId,
+                name: c.name,
+                rate: c.rate,
+                size: c.size,
+                variant: c.variant,
+                qty: c.qty,
+                photoBase64: c.photoBase64,
+              ))
+          .toList(),
+    );
+    await LocalDb.I.insertOrder(order);
+    await reload();
+    SyncService.I.schedule();
+    return id;
+  }
+
+  Future<void> markPacked(String orderId) async {
+    await LocalDb.I.updateOrderStatus(orderId, 'packed');
+    await reload();
+    SyncService.I.schedule();
+  }
+}
