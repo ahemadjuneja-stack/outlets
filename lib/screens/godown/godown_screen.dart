@@ -30,7 +30,7 @@ class GodownScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         // Brand logo header, matching the catalog screen.
-        title: const OutletLogo(height: 30),
+        title: const OutletLogo(height: 42),
         actions: [
           const SyncPill(),
           // Small Settings button on the Godown screen too.

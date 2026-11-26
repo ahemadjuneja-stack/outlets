@@ -64,7 +64,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         // Brand logo on the catalog home; the current category/
         // subcategory name once the user is inside a level.
         title: _categoryId == null
-            ? const OutletLogo(height: 34)
+            ? const OutletLogo(height: 42)
             : Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
         leading: _categoryId == null
             ? null

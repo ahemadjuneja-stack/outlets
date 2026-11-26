@@ -731,22 +731,28 @@ class _ZoomablePhotoState extends State<ZoomablePhoto>
   }
 }
 
-/// The OUTLET brand logo (white content, transparent background) - use it
-/// on dark headers: it matches the theme and stays crisp at any height.
+/// The OUTLET brand wordmark (white "OUT" + gold "LET", transparent
+/// background) - drawn from a tight-cropped PNG so the letters render
+/// large and crisp on dark headers, matching the app theme.
 class OutletLogo extends StatelessWidget {
   final double height;
-  const OutletLogo({super.key, this.height = 34});
+  const OutletLogo({super.key, this.height = 40});
 
   @override
   Widget build(BuildContext context) {
-    return Image.asset(
-      'assets/logo_white.png',
+    return SizedBox(
       height: height,
-      fit: BoxFit.contain,
-      filterQuality: FilterQuality.medium,
-      errorBuilder: (_, __, ___) => const Text('outlet',
-          style: TextStyle(
-              fontSize: 22, fontWeight: FontWeight.w900, color: AppColors.text)),
+      child: FittedBox(
+        fit: BoxFit.contain,
+        alignment: Alignment.centerLeft,
+        child: Image.asset(
+          'assets/logo_white.png',
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (_, __, ___) => const Text('outlet',
+              style: TextStyle(
+                  fontSize: 22, fontWeight: FontWeight.w900, color: AppColors.text)),
+        ),
+      ),
     );
   }
 }
