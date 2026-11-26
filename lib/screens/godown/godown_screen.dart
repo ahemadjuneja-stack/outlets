@@ -196,7 +196,7 @@ class _SquareTile extends StatelessWidget {
   final String label;
   final String? sublabel;
   final bool sublabelRed;
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
 
   const _SquareTile({
     required this.icon,

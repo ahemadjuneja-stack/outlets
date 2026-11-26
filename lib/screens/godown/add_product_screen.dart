@@ -193,7 +193,7 @@ class _AddProductScreenState extends State<AddProductScreen> {
                     controller: _rate,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(
-                      labelText: 'Rate / Price (₹)',
+                      labelText: 'Rate / Price (\u20B9)',
                       prefixIcon: Icon(Icons.currency_rupee),
                     ),
                   ),
