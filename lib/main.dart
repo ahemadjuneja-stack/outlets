@@ -1,8 +1,11 @@
-import 'package:firebase_core/firebase_core.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'app_theme.dart';
+import 'data/crash_reporter.dart';
+import 'data/remote_config_service.dart';
 import 'screens/catalog/cart_screen.dart';
 import 'screens/home_shell.dart';
 import 'screens/login_screen.dart';
@@ -12,13 +15,24 @@ import 'state/cart_provider.dart';
 import 'state/catalog_provider.dart';
 import 'state/orders_provider.dart';
 import 'state/settings_provider.dart';
+import 'widgets/error_boundary.dart';
 
-Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  // Load local settings (e.g. Show Price - OFF by default) before the UI
-  // is built so no field flashes on screen.
-  await SettingsProvider.I.load();
-  runApp(const OutletApp());
+Future<void> main() {
+  // Everything runs inside a guarded zone: an uncaught async error can
+  // never crash or freeze the app - it is reported to Crashlytics and
+  // the UI stays responsive.
+  return runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+
+    // Build/layout failures show our dark-blue fallback card instead of
+    // the grey screen, and are reported with the failing widget name.
+    installErrorWidgetBuilder();
+
+    // Load local settings (e.g. Show Price - OFF by default) before the UI
+    // is built so no field flashes on screen.
+    await SettingsProvider.I.load();
+    runApp(const OutletApp());
+  }, reportZoneError);
 }
 
 class OutletApp extends StatefulWidget {
@@ -38,14 +52,17 @@ class _OutletAppState extends State<OutletApp> {
   }
 
   Future<void> _initFirebase() async {
-    try {
-      // Reads the google-services.json injected by the Gradle plugin.
-      await Firebase.initializeApp();
-    } catch (e) {
+    // Initializes Firebase AND wires Crashlytics error collection
+    // (framework errors, zone errors, manual feature-tagged reports).
+    final ok = await initCrashReporting();
+    if (!ok) {
       // Bad / placeholder google-services.json: the app still opens and
       // shows a clear message on the login screen instead of crashing.
-      AuthProvider.firebaseInitError = e.toString();
+      AuthProvider.firebaseInitError = 'Firebase failed to initialize.';
     }
+    // Remote Config / feature flags - runs on defaults when offline.
+    await CrashReporter.guard('remote-config',
+        () => RemoteConfigService.I.init());
     if (mounted) setState(() => _firebaseReady = true);
   }
 
@@ -58,6 +75,7 @@ class _OutletAppState extends State<OutletApp> {
         ChangeNotifierProvider(create: (_) => CartProvider()),
         ChangeNotifierProvider(create: (_) => OrdersProvider()),
         ChangeNotifierProvider.value(value: SettingsProvider.I),
+        ChangeNotifierProvider.value(value: RemoteConfigService.I),
       ],
       child: MaterialApp(
         title: 'OUTLET',

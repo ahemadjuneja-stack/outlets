@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../app_theme.dart';
 import '../data/razorpay_service.dart';
+import '../data/remote_config_service.dart';
 import '../state/auth_provider.dart';
 
 /// Checks vendors/{uid}/account/main. If the subscription is inactive or
@@ -121,8 +122,11 @@ class _BlockedView extends StatelessWidget {
                 ),
                 const SizedBox(height: 30),
                 // Razorpay subscription checkout - appears automatically
-                // once real credentials are set in RazorpayService.
-                if (RazorpayService.isConfigured) ...[
+                // once real credentials are set in RazorpayService AND the
+                // admin has turned the razorpay_enabled flag ON in Remote
+                // Config (kill-switch for the whole payment gateway).
+                if (RazorpayService.isConfigured &&
+                    RemoteConfigService.I.razorpayEnabled) ...[
                   FilledButton.icon(
                     onPressed: () {
                       final uid = auth.uid;

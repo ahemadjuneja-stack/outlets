@@ -7,6 +7,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
+import '../data/crash_reporter.dart';
+import '../data/remote_config_service.dart';
 import '../data/sync_service.dart';
 import '../data/update_service.dart';
 import '../state/auth_provider.dart';
@@ -14,15 +16,21 @@ import '../state/cart_provider.dart';
 import '../state/catalog_provider.dart';
 import '../state/orders_provider.dart';
 import '../state/settings_provider.dart';
+import '../widgets/error_boundary.dart';
 import 'catalog/catalog_screen.dart';
 import 'godown/godown_screen.dart';
 import 'godown/orders_screen.dart';
 
-/// Root of the signed-in app with three bottom tabs: Catalog (order
-/// taking), Orders (middle button - pack pending orders) and Godown (shop
-/// staff tools, last). The Godown tab can be hidden from Settings
-/// ("Show Godown" OFF) so a customer holding the phone cannot tamper
-/// with the catalog - flipping it back ON shows it immediately.
+/// Root of the signed-in app with bottom tabs: Catalog (order taking),
+/// Orders (pack pending orders) and Godown (shop staff tools).
+///
+/// Tab visibility is controlled by REMOTE FEATURE FLAGS (Firebase Remote
+/// Config, changeable from the admin console without a new build) in
+/// combination with the local "Show Godown" setting:
+///   - Orders tab needs   orders_tab_enabled = true
+///   - Godown tab needs   godown_enabled = true AND local setting ON
+/// The Godown tab can be hidden so a customer holding the phone cannot
+/// tamper with the catalog - flipping it back ON shows it immediately.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -95,9 +103,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   void _reloadAll() {
     if (!mounted) return;
-    context.read<CatalogProvider>().reload();
-    context.read<OrdersProvider>().reload();
-    context.read<CartProvider>().reload();
+    // Each provider reload is isolated: a failure in one feature (e.g.
+    // Order History) is reported with its feature tag and cannot take
+    // down the others - the UI keeps working.
+    CrashReporter.guard('catalog', () => context.read<CatalogProvider>().reload());
+    CrashReporter.guard('orders', () => context.read<OrdersProvider>().reload());
+    CrashReporter.guard('cart', () => context.read<CartProvider>().reload());
+    // Feature flags: keep them fresh alongside data (hourly cache).
+    CrashReporter.guard('remote-config', () => RemoteConfigService.I.refresh());
   }
 
   /// Same vendor email works on at most TWO phones (salesman outside +
@@ -144,46 +157,49 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (_deviceLimitHit) {
       return const _DeviceLimitView();
     }
-    final showGodown = context.watch<SettingsProvider>().showGodown;
-    final pendingOrders = context.watch<OrdersProvider>().pendingCount;
-    final index = showGodown ? _tab : 0;
+    // Remote feature flags - react instantly when the admin changes them
+    // (no app update needed). Combined with the local Godown setting.
+    final rc = context.watch<RemoteConfigService>();
+    final showOrders = rc.ordersTabEnabled;
+    final showGodown = context.watch<SettingsProvider>().showGodown && rc.godownEnabled;
+
+    // Build the visible tab list from the flags.
+    final screens = <Widget>[
+      const FeatureBoundary(feature: 'Catalog', child: CatalogScreen()),
+      if (showOrders)
+        const FeatureBoundary(feature: 'Orders', child: OrdersScreen()),
+      if (showGodown)
+        const FeatureBoundary(feature: 'Godown', child: GodownScreen()),
+    ];
+    final destinations = <Widget>[
+      const NavigationDestination(
+        icon: Icon(Icons.storefront_outlined),
+        selectedIcon: Icon(Icons.storefront, color: AppColors.onAccent),
+        label: 'Catalog',
+      ),
+      if (showOrders)
+        NavigationDestination(
+          icon: _OrdersNavIcon(pending: context.watch<OrdersProvider>().pendingCount, selected: false),
+          selectedIcon: _OrdersNavIcon(pending: context.watch<OrdersProvider>().pendingCount, selected: true),
+          label: 'Orders',
+        ),
+      if (showGodown)
+        const NavigationDestination(
+          icon: Icon(Icons.warehouse_outlined),
+          selectedIcon: Icon(Icons.warehouse, color: AppColors.onAccent),
+          label: 'Godown',
+        ),
+    ];
+
+    // A flag can remove the tab we are on - clamp back into range.
+    if (_tab >= screens.length) _tab = 0;
 
     return Scaffold(
-      body: IndexedStack(
-        index: index,
-        children: showGodown
-            ? const [CatalogScreen(), OrdersScreen(), GodownScreen()]
-            : const [CatalogScreen()],
-      ),
+      body: IndexedStack(index: _tab, children: screens),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: index,
+        selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: showGodown
-            ? [
-                const NavigationDestination(
-                  icon: Icon(Icons.storefront_outlined),
-                  selectedIcon: Icon(Icons.storefront, color: AppColors.onAccent),
-                  label: 'Catalog',
-                ),
-                // Orders button in the MIDDLE of the navigation bar.
-                NavigationDestination(
-                  icon: _OrdersNavIcon(pending: pendingOrders, selected: false),
-                  selectedIcon: _OrdersNavIcon(pending: pendingOrders, selected: true),
-                  label: 'Orders',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.warehouse_outlined),
-                  selectedIcon: Icon(Icons.warehouse, color: AppColors.onAccent),
-                  label: 'Godown',
-                ),
-              ]
-            : const [
-                NavigationDestination(
-                  icon: Icon(Icons.storefront_outlined),
-                  selectedIcon: Icon(Icons.storefront, color: AppColors.onAccent),
-                  label: 'Catalog',
-                ),
-              ],
+        destinations: destinations,
       ),
     );
   }
