@@ -36,11 +36,12 @@ jobs:
           fi
           chmod +x android/gradlew
 
-      - name: Restore release keystore (optional)
-        # The repo carries a permanent release keystore
-        # (android/app/outlet-release.jks + android/key.properties), so
-        # every build is signed with the SAME key. If repo secrets are
-        # ever set they take priority and override the committed files.
+      - name: Restore release keystore from secrets
+        # The release keystore is NEVER committed (the old one was exposed
+        # in this public repo and has been retired). CI restores it from
+        # GitHub Actions secrets; if they are missing we FAIL the build
+        # instead of silently shipping a debug-signed APK that users could
+        # not install as an in-place OTA update.
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -48,19 +49,24 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            if [ -f android/key.properties ] && [ -f android/app/outlet-release.jks ]; then
-              echo "Using the committed release keystore (same signature on every build)."
-            else
-              echo "WARNING: no keystore found - the APK will be debug-signed."
-            fi
-            exit 0
+            echo "ERROR: KEYSTORE_BASE64 secret is not set."
+            echo "Add these 4 repository secrets (Settings > Secrets and variables > Actions):"
+            echo "  KEYSTORE_BASE64 = base64 of outlet-release-v2.jks"
+            echo "  KEY_ALIAS       = outlet"
+            echo "  KEY_PASSWORD    / STORE_PASSWORD = the keystore password"
+            echo "Ask the developer for the generated key bundle. Build aborted."
+            exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          if [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$STORE_PASSWORD" ]; then
+            echo "ERROR: KEY_ALIAS / KEY_PASSWORD / STORE_PASSWORD secrets are not all set."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/outlet-release.jks
           cat > android/key.properties <<EOF
           storePassword=$STORE_PASSWORD
           keyPassword=$KEY_PASSWORD
           keyAlias=$KEY_ALIAS
-          storeFile=upload-keystore.jks
+          storeFile=outlet-release.jks
           EOF
 
       - name: Pub get
@@ -88,11 +94,11 @@ jobs:
             Users just tap Install - data and photos are kept, no uninstall
             needed, nothing to configure manually.
 
-            Note for this build: it is signed with the new permanent release
-            key, so Android may refuse to install it over the old app
-            (different signature). Uninstall the old OUTLET once, install
-            this build, and every FUTURE update will install directly over
-            it - login, orders and photos stay safe from then on.
+            Note: build 11 moves to a NEW secure release key (the old key
+            had to be retired for security). Android may refuse to install
+            it over the old app - uninstall OUTLET once, install this
+            build, and every future update installs directly over it
+            (login, orders and photos stay safe from then on).
           files: build/app/outputs/flutter-apk/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

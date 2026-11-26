@@ -48,9 +48,10 @@ android {
 
     signingConfigs {
         release {
-            // Uses a real release keystore when android/key.properties exists
-            // (committed in this repo - GitHub Actions uses it directly).
-            // Otherwise falls back to debug signing so the APK still installs.
+            // Release signing comes from android/key.properties + keystore,
+            // both git-ignored. CI restores them from GitHub Actions
+            // secrets; local builds keep them in android/app/. Falls back
+            // to debug signing ONLY when key.properties is absent.
             if (keystorePropertiesFile.exists()) {
                 keyAlias = keystoreProperties['keyAlias']
                 keyPassword = keystoreProperties['keyPassword']

@@ -9,12 +9,12 @@ import '../../widgets/common.dart';
 import '../settings_screen.dart';
 import 'product_detail_screen.dart';
 
-/// Catalog tab - Pinterest-style: ONLY PHOTOS, no text on any tile.
-///   Level 1: Categories      (natural-ratio image tiles)
-///   Level 2: Subcategories   (natural-ratio image tiles)
-///   Level 3: Products        (natural-ratio image tiles) -> swipe gallery
-/// Where you are is shown in the app bar title; tiles themselves carry
-/// no labels - the photos ARE the interface.
+/// Catalog tab - Pinterest-style photo grid.
+///   Level 1: Categories      (image tiles with a small name label)
+///   Level 2: Subcategories   (image tiles with a small name label)
+///   Level 3: Products        (pure image tiles, NO name) -> swipe gallery
+/// Customers navigate by photo, but category/subcategory names stay
+/// visible so they know what they are tapping into.
 class CatalogScreen extends StatefulWidget {
   const CatalogScreen({super.key});
 
@@ -113,6 +113,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         return _ImageTile(
           photoPath: c.photoPath,
           photoBase64: c.photoBase64,
+          label: c.name,
           onTap: () => setState(() => _categoryId = c.id),
         );
       },
@@ -137,6 +138,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         return _ImageTile(
           photoPath: s.photoPath,
           photoBase64: s.photoBase64,
+          label: s.name,
           onTap: () => setState(() => _subcategoryId = s.id),
         );
       },
@@ -161,6 +163,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
       itemCount: products.length,
       tile: (i) {
         final p = products[i];
+        // Products: NO label - pure photo tile (name only in the detail view).
         return _ImageTile(
           photoPath: p.photoPath,
           photoBase64: p.photoBase64,
@@ -202,17 +205,30 @@ class _CatalogScreenState extends State<CatalogScreen> {
   }
 }
 
-/// A pure image tile: photo at its natural aspect ratio, rounded corners,
-/// no label, no badge - tapping it triggers [onTap].
+/// An image tile: photo at its natural aspect ratio, rounded corners.
+/// [label] (category / subcategory name) renders as a small white title on
+/// a soft dark gradient at the bottom of the photo; product tiles pass no
+/// label and stay completely clean.
 class _ImageTile extends StatelessWidget {
   final String? photoPath;
   final String? photoBase64;
+  final String? label;
   final VoidCallback? onTap;
 
-  const _ImageTile({this.photoPath, this.photoBase64, this.onTap});
+  const _ImageTile({
+    this.photoPath,
+    this.photoBase64,
+    this.label,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final photo = NaturalPhoto(
+      photoPath: photoPath,
+      photoBase64: photoBase64,
+      fit: BoxFit.cover,
+    );
     return Material(
       color: AppColors.surface,
       clipBehavior: Clip.antiAlias,
@@ -222,11 +238,44 @@ class _ImageTile extends StatelessWidget {
       ),
       child: InkWell(
         onTap: onTap,
-        child: NaturalPhoto(
-          photoPath: photoPath,
-          photoBase64: photoBase64,
-          fit: BoxFit.cover,
-        ),
+        child: label == null
+            ? photo
+            : Stack(
+                children: [
+                  photo, // non-positioned child sizes the Stack
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withOpacity(0.0),
+                            Colors.black.withOpacity(0.55),
+                          ],
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 26, 10, 8),
+                        child: Text(
+                          label!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }

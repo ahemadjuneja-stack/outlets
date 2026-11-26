@@ -104,21 +104,24 @@ Photos sync as downscaled JPEG (base64) inside the Firestore documents (max ~900
 
 1. Push this project to a GitHub repository; make `main` the default branch.
 2. Every push to `main` builds a release APK and publishes it under **Releases** (`v{version}-build{number}`).
-3. For real release signing (optional), create a keystore and add repository secrets:
-
-   ```
-   keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
-   base64 -w0 upload-keystore.jks   # value for KEYSTORE_BASE64
-   ```
+3. Release signing (REQUIRED - build fails without it). The keystore is never committed; CI restores it from repository secrets:
 
    | Secret | Value |
    | --- | --- |
-   | `KEYSTORE_BASE64` | base64 of the .jks file |
-   | `KEY_ALIAS` | e.g. `upload` |
+   | `KEYSTORE_BASE64` | base64 of the .jks file (`base64 -w0 outlet-release.jks`) |
+   | `KEY_ALIAS` | `outlet` |
    | `KEY_PASSWORD` | key password |
    | `STORE_PASSWORD` | store password |
 
-   Without secrets the APK is debug-signed (fine for testing/OTA within your own vendor group, but a release keystore is recommended).
+   If you ever need a fresh keystore:
+   ```
+   keytool -genkeypair -v -keystore outlet-release.jks -alias outlet -keyalg RSA -keysize 2048 -validity 9125 -storepass <STRONG-PASSWORD> -keypass <STRONG-PASSWORD> -dname "CN=OUTLET Release, O=your-org, C=IN"
+   base64 -w0 outlet-release.jks   # value for KEYSTORE_BASE64
+   ```
+
+   **Security note:** the original release keystore was accidentally committed to this public repo and had to be retired (build 11+). Keep the keystore out of git - it is git-ignored (`android/key.properties`, `android/app/*.jks`). Local builds: place your `key.properties` + `.jks` in `android/app/`.
+
+4. Keep the SAME keystore for every future build - Android then installs updates in place (no uninstall, data survives). Losing the keystore means one forced reinstall for all users.
 
 ## In-app OTA update flow
 

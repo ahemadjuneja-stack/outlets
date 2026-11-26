@@ -12,7 +12,11 @@
     <application
         android:name="${applicationName}"
         android:label="OUTLET"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false">
+        <!-- allowBackup=false: local order/catalog data (SQLite + photos)
+             must not be extractable via adb backups or device-to-device
+             transfer. Data is already kept safe in Firestore cloud sync. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
