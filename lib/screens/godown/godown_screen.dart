@@ -30,7 +30,7 @@ class GodownScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         // Brand logo header, matching the catalog screen.
-        title: const OutletLogo(height: 42),
+        title: const OutletLogo(height: 28),
         actions: [
           const SyncPill(),
           // Small Settings button on the Godown screen too.
@@ -103,12 +103,12 @@ class GodownScreen extends StatelessWidget {
             style: OutlinedButton.styleFrom(
               foregroundColor: AppColors.text,
               side: const BorderSide(color: AppColors.border, width: 1.4),
-              minimumSize: const Size.fromHeight(56),
+              minimumSize: const Size.fromHeight(50),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             ),
             onPressed: () => _go(context, const RecentlyDeletedScreen()),
-            icon: const Icon(Icons.restore, size: 26),
-            label: const Text('Recently Deleted', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+            icon: const Icon(Icons.restore, size: 21),
+            label: const Text('Recently Deleted', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
           ),
           const SizedBox(height: 24),
         ],
@@ -133,30 +133,30 @@ class GodownScreen extends StatelessWidget {
       child: InkWell(
         onTap: () => _go(context, const OrdersScreen()),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
           child: Row(
             children: [
               Container(
-                width: 52,
-                height: 52,
+                width: 42,
+                height: 42,
                 decoration: const BoxDecoration(
                   color: AppColors.surface2,
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,
-                child: const Icon(Icons.receipt_long, size: 30, color: AppColors.accent),
+                child: const Icon(Icons.receipt_long, size: 24, color: AppColors.accent),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Orders', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 3),
+                    const Text('Orders', style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 2),
                     Text(
                       pending > 0 ? '$pending pending - tap to pack' : 'All packed',
                       style: TextStyle(
-                        fontSize: 14,
+                        fontSize: 13,
                         fontWeight: FontWeight.w700,
                         color: pending > 0 ? AppColors.danger : AppColors.textDim,
                       ),
@@ -166,22 +166,22 @@ class GodownScreen extends StatelessWidget {
               ),
               if (pending > 0)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
                     color: AppColors.danger,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
                     '$pending',
                     style: const TextStyle(
-                      fontSize: 17,
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w900,
                       color: Colors.black,
                     ),
                   ),
                 )
               else
-                const Icon(Icons.chevron_right, size: 30, color: AppColors.textDim),
+                const Icon(Icons.chevron_right, size: 24, color: AppColors.textDim),
             ],
           ),
         ),
@@ -196,7 +196,7 @@ class _SquareTile extends StatelessWidget {
   final String label;
   final String? sublabel;
   final bool sublabelRed;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   const _SquareTile({
     required this.icon,
@@ -221,21 +221,21 @@ class _SquareTile extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 44, color: AppColors.accent),
-              const SizedBox(height: 12),
+              Icon(icon, size: 34, color: AppColors.accent),
+              const SizedBox(height: 9),
               Text(
                 label,
                 textAlign: TextAlign.center,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, height: 1.2),
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, height: 1.2),
               ),
               if (sublabel != null) ...[
-                const SizedBox(height: 4),
+                const SizedBox(height: 3),
                 Text(
                   sublabel!,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: sublabelRed ? AppColors.danger : AppColors.textDim,
                   ),

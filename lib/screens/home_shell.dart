@@ -16,11 +16,13 @@ import '../state/orders_provider.dart';
 import '../state/settings_provider.dart';
 import 'catalog/catalog_screen.dart';
 import 'godown/godown_screen.dart';
+import 'godown/orders_screen.dart';
 
-/// Root of the signed-in app with two bottom tabs: Catalog (order taking)
-/// and Godown (shop staff tools). The Godown tab can be hidden from
-/// Settings ("Show Godown" OFF) so a customer holding the phone cannot
-/// tamper with the catalog - flipping it back ON shows it immediately.
+/// Root of the signed-in app with three bottom tabs: Catalog (order
+/// taking), Orders (middle button - pack pending orders) and Godown (shop
+/// staff tools, last). The Godown tab can be hidden from Settings
+/// ("Show Godown" OFF) so a customer holding the phone cannot tamper
+/// with the catalog - flipping it back ON shows it immediately.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -143,26 +145,33 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       return const _DeviceLimitView();
     }
     final showGodown = context.watch<SettingsProvider>().showGodown;
+    final pendingOrders = context.watch<OrdersProvider>().pendingCount;
     final index = showGodown ? _tab : 0;
 
     return Scaffold(
       body: IndexedStack(
         index: index,
         children: showGodown
-            ? const [CatalogScreen(), GodownScreen()]
+            ? const [CatalogScreen(), OrdersScreen(), GodownScreen()]
             : const [CatalogScreen()],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: index,
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: showGodown
-            ? const [
-                NavigationDestination(
+            ? [
+                const NavigationDestination(
                   icon: Icon(Icons.storefront_outlined),
                   selectedIcon: Icon(Icons.storefront, color: AppColors.onAccent),
                   label: 'Catalog',
                 ),
+                // Orders button in the MIDDLE of the navigation bar.
                 NavigationDestination(
+                  icon: _OrdersNavIcon(pending: pendingOrders, selected: false),
+                  selectedIcon: _OrdersNavIcon(pending: pendingOrders, selected: true),
+                  label: 'Orders',
+                ),
+                const NavigationDestination(
                   icon: Icon(Icons.warehouse_outlined),
                   selectedIcon: Icon(Icons.warehouse, color: AppColors.onAccent),
                   label: 'Godown',
@@ -176,6 +185,50 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 ),
               ],
       ),
+    );
+  }
+}
+
+/// Orders tab icon with a small red pending-count badge, so new orders
+/// are visible from any tab.
+class _OrdersNavIcon extends StatelessWidget {
+  final int pending;
+  final bool selected;
+  const _OrdersNavIcon({required this.pending, required this.selected});
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Icon(
+          selected ? Icons.receipt_long : Icons.receipt_long_outlined,
+          color: selected ? AppColors.onAccent : AppColors.textDim,
+        ),
+        if (pending > 0)
+          Positioned(
+            top: -6,
+            right: -8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: AppColors.danger,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: AppColors.surface, width: 1.5),
+              ),
+              constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+              child: Text(
+                '$pending',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w900,
+                  color: Colors.black,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
