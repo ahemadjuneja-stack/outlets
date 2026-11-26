@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -59,17 +57,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   Future<List<OrderItem>> _recoverItemPhotos(List<OrderItem> items) async {
     if (items.isEmpty) return items;
     final catalog = context.read<CatalogProvider>();
-    final Map<String, Map<String, dynamic>> tombs;
+    Map<String, Map<String, dynamic>> tombs = {};
     try {
       tombs = await LocalDb.I.productTombstoneSnapshots();
-    } catch (_) {
-      tombs = {};
-    }
+    } catch (_) {}
     final out = <OrderItem>[];
     for (final it in items) {
       var photoBase64 = it.photoBase64;
       String? photoPath;
-      if ((photoBase64 == null || photoBase64!.isEmpty) && it.productId.isNotEmpty) {
+      if ((photoBase64 == null || photoBase64.isEmpty) && it.productId.isNotEmpty) {
         final live = catalog.productById(it.productId);
         final snap = tombs[it.productId];
         final b64 = live?.photoBase64 ?? (snap?['photo_base64'] as String?);
@@ -301,7 +297,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     ? _stockChip(
                         product: product,
                         label: label,
-                        isOut: (product != null && label.isNotEmpty && product.variantStockOut(label)) || wholeOut,
+                        isOut: (label.isNotEmpty && product.variantStockOut(label)) || wholeOut,
                         alreadyWholeOut: wholeOut,
                       )
                     : null,
@@ -410,7 +406,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           onTap: enabled
               ? () async {
                   await context.read<CatalogProvider>().setVariantStockOut(
-                        product!.id,
+                        product.id,
                         label,
                         !isOut,
                       );
