@@ -261,6 +261,17 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     );
   }
 
+  /// All variant labels of a product (sizes + variants merged, unique).
+  List<String> _labelsOfProduct(Product? p) {
+    if (p == null) return const [];
+    final seen = <String>{};
+    final labels = <String>[];
+    for (final l in [...p.sizes, ...p.variants]) {
+      if (l.isNotEmpty && seen.add(l)) labels.add(l);
+    }
+    return labels;
+  }
+
   Widget _itemCard(OrderItem it) {
     final showPrice = context.watch<SettingsProvider>().showPrice;
     final catalog = context.watch<CatalogProvider>();
@@ -270,6 +281,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     final product = it.productId.isEmpty ? null : catalog.productById(it.productId);
     final productGone = product == null;
     final wholeOut = product != null && product.stockOut;
+    // SINGLE-VARIANT product: the red button hides/restores the WHOLE
+    // image from the catalog. MULTI-VARIANT: only this variant's badge.
+    final productLabels = _labelsOfProduct(product);
+    final singleVariant = productLabels.length <= 1;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -297,8 +312,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     ? _stockChip(
                         product: product,
                         label: label,
-                        isOut: (label.isNotEmpty && product.variantStockOut(label)) || wholeOut,
+                        isOut: wholeOut ||
+                            (label.isNotEmpty && product!.variantStockOut(label)),
                         alreadyWholeOut: wholeOut,
+                        singleVariant: singleVariant,
                       )
                     : null,
           ),
@@ -385,15 +402,18 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     );
   }
 
-  /// Red toggle chip placed INSIDE the photo (top-right). Pressing it
-  /// marks this item's variant OUT OF STOCK in red in the catalog (the
-  /// other variants of the same image stay active); pressing it again
-  /// returns the variant to IN STOCK.
+  /// Red toggle chip placed INSIDE the photo (top-right). SINGLE-VARIANT
+  /// product: pressing it hides the ENTIRE image from the catalog (and
+  /// pressing again restores it). MULTI-VARIANT product (e.g. A + B in
+  /// one photo): pressing it marks ONLY this variant out of stock in red
+  /// - the image stays visible and the other variants stay orderable;
+  /// pressing again returns the variant to IN STOCK.
   Widget _stockChip({
     required Product? product,
     required String label,
     required bool isOut,
     required bool alreadyWholeOut,
+    bool singleVariant = false,
   }) {
     final enabled = product != null && !alreadyWholeOut;
     return Opacity(
@@ -405,16 +425,24 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           borderRadius: BorderRadius.circular(10),
           onTap: enabled
               ? () async {
-                  await context.read<CatalogProvider>().setVariantStockOut(
-                        product.id,
-                        label,
-                        !isOut,
-                      );
+                  final catalog = context.read<CatalogProvider>();
+                  if (singleVariant) {
+                    // Single variant: toggle the whole product.
+                    await catalog.setStockOut(product!, !isOut);
+                  } else {
+                    // Multi-variant: toggle only this variant label.
+                    await catalog.setVariantStockOut(product!.id, label, !isOut);
+                  }
                   if (mounted) {
+                    final displayName = product!.name;
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                       content: Text(isOut
-                          ? '"$label" is back IN STOCK in the catalog'
-                          : '"$label" marked OUT OF STOCK in the catalog'),
+                          ? (singleVariant
+                              ? '"$displayName" is back IN STOCK in the catalog'
+                              : '"$label" is back IN STOCK in the catalog')
+                          : (singleVariant
+                              ? '"$displayName" marked OUT OF STOCK - removed from the catalog'
+                              : '"$label" marked OUT OF STOCK in the catalog')),
                     ));
                   }
                 }
@@ -528,6 +556,9 @@ class _OrderImageViewerState extends State<_OrderImageViewer> {
   Widget build(BuildContext context) {
     final it = widget.items[_index];
     final label = it.variant.isNotEmpty ? it.variant : it.size;
+    // Decode at ~screen resolution: instant decode, no swipe stutter.
+    final cacheW =
+        (MediaQuery.of(context).size.width * MediaQuery.of(context).devicePixelRatio).round();
     return Scaffold(
       backgroundColor: AppColors.photoBg,
       appBar: AppBar(
@@ -544,6 +575,9 @@ class _OrderImageViewerState extends State<_OrderImageViewer> {
               physics: _viewerLocked
                   ? const NeverScrollableScrollPhysics()
                   : const PageScrollPhysics(),
+              // Pre-builds the NEIGHBOUR pages so their photos are already
+              // decoded and painted when the swipe starts.
+              allowImplicitScrolling: true,
               itemCount: widget.items.length,
               onPageChanged: (i) {
                 _zoomControllers[_index]?.value = Matrix4.identity();
@@ -556,22 +590,25 @@ class _OrderImageViewerState extends State<_OrderImageViewer> {
                 final cur = widget.items[i];
                 final controller =
                     _zoomControllers.putIfAbsent(i, TransformationController.new);
-                return Container(
-                  color: AppColors.photoBg,
-                  child: ClipRect(
-                    child: Center(
-                      child: ZoomablePhoto(
-                        controller: controller,
-                        onLockChanged: i == _index
-                            ? (locked) {
-                                if (mounted && _viewerLocked != locked) {
-                                  setState(() => _viewerLocked = locked);
+                return RepaintBoundary(
+                  child: Container(
+                    color: AppColors.photoBg,
+                    child: ClipRect(
+                      child: Center(
+                        child: ZoomablePhoto(
+                          controller: controller,
+                          onLockChanged: i == _index
+                              ? (locked) {
+                                  if (mounted && _viewerLocked != locked) {
+                                    setState(() => _viewerLocked = locked);
+                                  }
                                 }
-                              }
-                            : null,
-                        child: SyncedImage(
-                          photoBase64: cur.photoBase64,
-                          fit: BoxFit.contain,
+                              : null,
+                          child: SyncedImage(
+                            photoBase64: cur.photoBase64,
+                            fit: BoxFit.contain,
+                            cacheWidth: cacheW,
+                          ),
                         ),
                       ),
                     ),

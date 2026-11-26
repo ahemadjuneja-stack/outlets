@@ -8,21 +8,18 @@ import '../../state/catalog_provider.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 
-/// Add one or MANY products at once. The photo picker now opens the
-/// gallery in MULTI-SELECT mode: pick as many photos as you like and
-/// every photo becomes its own product (same category, same variants,
-/// same price). Selected photos appear as a filmstrip with a remove
-/// button on each and an "Add More" tile at the end.
+/// Bulk product upload with SLIDE-BY-SLIDE assignment.
 ///
-/// Each product has flexible VARIANT BOXES. There is no product-name
-/// box - the name is generated automatically from the variant labels
-/// (or the subcategory). Each box holds ANY label the vendor wants (MIX,
-/// A, B, C, 1kg, Black, Red...) plus a default quantity at the end of
-/// the box: when the default is set to 3, the first "+" tap in the
-/// catalog adds 3 pieces immediately. The "+ Add Variant" button
-/// appends another box so the same image can carry multiple variants
-/// (e.g. Red and Black), each with its own quantity. The price box only
-/// appears when "Show Price" is ON in Settings.
+/// Pick as many photos as you like in one go - every photo becomes its
+/// own product. The photos are shown as a deck you can SWIPE through
+/// (or tap a thumbnail to jump to it). Each photo has its OWN page with
+/// its own Category, Subcategory, rate and VARIANT BOXES (label + a
+/// default "+" step quantity), so different photos can go to different
+/// parts of the catalog in one session. "Save All" writes every photo
+/// as a separate product in one run.
+///
+/// There is no product-name box - the name is generated automatically
+/// from the variant labels (or the subcategory).
 class AddProductScreen extends StatefulWidget {
   const AddProductScreen({super.key});
 
@@ -30,49 +27,95 @@ class AddProductScreen extends StatefulWidget {
   State<AddProductScreen> createState() => _AddProductScreenState();
 }
 
-/// One variant box: free label + default quantity.
+/// One variant box of ONE photo: free label + default quantity.
 class _VariantBox {
   final TextEditingController label = TextEditingController();
   int qty = 1;
   void dispose() => label.dispose();
 }
 
+/// One picked photo plus everything assigned to it on its slide.
+class _PhotoDraft {
+  final ImportedPhoto photo;
+  String? categoryId;
+  String? subcategoryId;
+  final List<_VariantBox> boxes = [_VariantBox()];
+  final TextEditingController rate = TextEditingController();
+
+  _PhotoDraft(this.photo, {this.categoryId, this.subcategoryId});
+
+  void dispose() {
+    for (final b in boxes) {
+      b.dispose();
+    }
+    rate.dispose();
+  }
+
+  List<String> labels() => boxes
+      .map((b) => b.label.text.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+}
+
 class _AddProductScreenState extends State<AddProductScreen> {
-  final _rate = TextEditingController();
-  final List<_VariantBox> _boxes = [_VariantBox()];
+  final PageController _pageController = PageController();
 
   /// ALL photos picked for this batch - each one becomes a product.
-  final List<ImportedPhoto> _photos = [];
+  final List<_PhotoDraft> _drafts = [];
 
+  int _index = 0;
   bool _picking = false;
   bool _saving = false;
   int _savedSoFar = 0;
   int _totalToSave = 0;
-  String? _categoryId;
-  String? _subcategoryId;
+
+  @override
+  void initState() {
+    super.initState();
+    // Open the gallery immediately: this screen exists to add photos.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _pickPhotos());
+  }
 
   @override
   void dispose() {
-    _rate.dispose();
-    for (final b in _boxes) {
-      b.dispose();
+    _pageController.dispose();
+    for (final d in _drafts) {
+      d.dispose();
     }
     super.dispose();
   }
 
   /// Multi-select gallery picker: every picked photo is imported into
-  /// app-private storage and added to the batch.
+  /// app-private storage and becomes its own slide. New photos inherit
+  /// the category/subcategory of the last slide for speed.
   Future<void> _pickPhotos() async {
     if (_picking) return;
     setState(() => _picking = true);
     try {
       final picked = await ImagePicker().pickMultiImage();
       if (picked.isNotEmpty) {
+        String? cat;
+        String? sub;
+        if (_drafts.isNotEmpty) {
+          cat = _drafts.last.categoryId;
+          sub = _drafts.last.subcategoryId;
+        }
         for (final f in picked) {
           final imported = await ImageStore.import(f.path);
-          _photos.add(imported);
+          _drafts.add(_PhotoDraft(imported, categoryId: cat, subcategoryId: sub));
         }
-        if (mounted) setState(() {});
+        if (mounted) {
+          setState(() {
+            // Jump to the first NEW slide.
+            if (picked.isNotEmpty && _drafts.length > picked.length) {
+              final firstNew = _drafts.length - picked.length;
+              _index = firstNew.clamp(0, _drafts.length - 1);
+            }
+          });
+          if (_pageController.hasClients) {
+            _pageController.jumpToPage(_index);
+          }
+        }
       }
     } catch (_) {
       if (mounted) {
@@ -86,75 +129,105 @@ class _AddProductScreenState extends State<AddProductScreen> {
   }
 
   void _removePhoto(int index) {
-    setState(() => _photos.removeAt(index));
+    setState(() {
+      _drafts.removeAt(index).dispose();
+      if (_drafts.isEmpty) {
+        _index = 0;
+      } else if (_index >= _drafts.length) {
+        _index = _drafts.length - 1;
+      }
+      // Stay on the same slide position after a removal.
+      if (_pageController.hasClients) {
+        _pageController.jumpToPage(_index.clamp(0, _drafts.length - 1));
+      }
+    });
   }
 
-  List<String> _labels() => _boxes
-      .map((b) => b.label.text.trim())
-      .where((e) => e.isNotEmpty)
-      .toList();
+  _PhotoDraft? get _current =>
+      _drafts.isEmpty ? null : _drafts[_index.clamp(0, _drafts.length - 1)];
 
-  /// No name box: the product name comes from the variant labels, or from
-  /// the subcategory + running number when no labels are typed. With a
-  /// multi-photo batch each product gets its own running number.
-  String _autoName(CatalogProvider catalog, int index) {
-    final labels = _labels();
-    final subName = catalog.subcategoryName(_subcategoryId ?? '');
+  /// Auto product name: from the variant labels, or the subcategory + a
+  /// running number. In a multi-photo batch each product gets its own
+  /// number.
+  String _autoName(CatalogProvider catalog, _PhotoDraft d, int index) {
+    final labels = d.labels();
+    final subName = catalog.subcategoryName(d.subcategoryId ?? '');
     if (labels.isNotEmpty) {
       var joined = labels.join(' • ');
       if (joined.length > 40) joined = '${labels.take(3).join(' • ')}...';
-      return _photos.length > 1 ? '$joined ${index + 1}' : joined;
+      return _drafts.length > 1 ? '$joined ${index + 1}' : joined;
     }
     final base =
-        catalog.products.where((p) => p.subcategoryId == _subcategoryId).length;
+        catalog.products.where((p) => p.subcategoryId == d.subcategoryId).length;
     final count = base + index;
     return subName.isEmpty ? 'Product ${count + 1}' : '$subName ${count + 1}';
   }
 
-  Future<void> _save() async {
+  /// Validates every slide, then saves all photos as separate products
+  /// in one run with live progress.
+  Future<void> _saveAll() async {
     final catalog = context.read<CatalogProvider>();
     final showPrice = context.read<SettingsProvider>().showPrice;
-    final rate = showPrice ? double.tryParse(_rate.text.trim()) : 0.0;
 
-    if (_photos.isEmpty) return _toast('Please add at least one product photo');
-    if (showPrice && (rate == null || rate < 0)) {
-      return _toast('Please enter a valid rate');
-    }
-    if (_subcategoryId == null) return _toast('Please select category and subcategory');
+    if (_drafts.isEmpty) return _toast('Please add at least one product photo');
 
-    final labels = _labels();
-    final qtyMap = <String, int>{};
-    for (final b in _boxes) {
-      final l = b.label.text.trim();
-      if (l.isNotEmpty && b.qty >= 1) qtyMap[l] = b.qty;
+    for (var i = 0; i < _drafts.length; i++) {
+      final d = _drafts[i];
+      if (d.subcategoryId == null) {
+        _toast('Photo ${i + 1}: select its category and subcategory first');
+        setState(() {
+          _index = i;
+          _pageController.jumpToPage(i);
+        });
+        return;
+      }
+      if (showPrice) {
+        final r = double.tryParse(d.rate.text.trim());
+        if (r == null || r < 0) {
+          _toast('Photo ${i + 1}: enter a valid rate');
+          setState(() {
+            _index = i;
+            _pageController.jumpToPage(i);
+          });
+          return;
+        }
+      }
     }
 
     setState(() {
       _saving = true;
       _savedSoFar = 0;
-      _totalToSave = _photos.length;
+      _totalToSave = _drafts.length;
     });
 
     // One product per photo - saved one by one with live progress.
-    for (var i = 0; i < _photos.length; i++) {
-      final name = _autoName(catalog, i);
+    for (var i = 0; i < _drafts.length; i++) {
+      final d = _drafts[i];
+      final labels = d.labels();
+      final qtyMap = <String, int>{};
+      for (final b in d.boxes) {
+        final l = b.label.text.trim();
+        if (l.isNotEmpty && b.qty >= 1) qtyMap[l] = b.qty;
+      }
+      final rate =
+          showPrice ? (double.tryParse(d.rate.text.trim()) ?? 0.0) : 0.0;
       await catalog.addProduct(
-        subcategoryId: _subcategoryId!,
-        name: name,
-        rate: rate ?? 0.0,
+        subcategoryId: d.subcategoryId!,
+        name: _autoName(catalog, d, i),
+        rate: rate,
         sizes: const [],
         variants: labels,
         variantQty: qtyMap,
-        photoPath: _photos[i].relPath,
-        photoBase64: _photos[i].base64,
+        photoPath: d.photo.relPath,
+        photoBase64: d.photo.base64,
       );
       if (mounted) setState(() => _savedSoFar = i + 1);
     }
 
     if (!mounted) return;
-    final msg = _photos.length == 1
+    final msg = _drafts.length == 1
         ? 'Product added to inventory'
-        : '${_photos.length} products added to inventory';
+        : '${_drafts.length} products added to inventory';
     Navigator.of(context).pop();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
@@ -166,257 +239,351 @@ class _AddProductScreenState extends State<AddProductScreen> {
   @override
   Widget build(BuildContext context) {
     final catalog = context.watch<CatalogProvider>();
-    final showPrice = context.watch<SettingsProvider>().showPrice;
-    final subs = _categoryId == null
-        ? <SubcategoryView>[]
-        : catalog
-            .subsOf(_categoryId!)
-            .map((s) => SubcategoryView(s.id, s.name))
-            .toList();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Add Products')),
+      appBar: AppBar(
+        title: Text(_drafts.length > 1
+            ? 'Add Products  (${_index + 1}/${_drafts.length})'
+            : 'Add Products'),
+      ),
       body: catalog.visibleSubcategories.isEmpty
           ? const EmptyState(
               icon: Icons.category_outlined,
               title: 'Create a subcategory first',
               subtitle: 'Go to Categories and add at least one category\nand one subcategory, then come back.',
             )
-          : ListView(
-              padding: const EdgeInsets.all(16),
+          : Column(
               children: [
-                // --- multi-photo picker (one product per photo) ---
-                _photoPicker(),
-                if (showPrice) ...[
-                  const SizedBox(height: 18),
-                  TextField(
-                    controller: _rate,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Rate / Price (\u20B9)',
-                      prefixIcon: Icon(Icons.currency_rupee),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 18),
-                // --- category / subcategory ---
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: AppColors.fieldBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.border, width: 1.3),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      isExpanded: true,
-                      hint: const Text('Category', style: TextStyle(fontSize: 16, color: AppColors.textDim)),
-                      value: _categoryId,
-                      items: [
-                        for (final c in catalog.categories)
-                          DropdownMenuItem(value: c.id, child: Text(c.name, style: const TextStyle(fontSize: 16))),
-                      ],
-                      onChanged: (v) => setState(() {
-                        _categoryId = v;
-                        _subcategoryId = null;
-                      }),
-                    ),
-                  ),
+                _thumbStrip(),
+                Expanded(
+                  child: _drafts.isEmpty
+                      ? _emptyDeck()
+                      : PageView.builder(
+                          controller: _pageController,
+                          itemCount: _drafts.length,
+                          onPageChanged: (i) => setState(() => _index = i),
+                          itemBuilder: (_, i) => _slide(catalog, i),
+                        ),
                 ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: AppColors.fieldBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.border, width: 1.3),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      isExpanded: true,
-                      hint: Text(
-                        _categoryId == null ? 'Select category first' : 'Subcategory',
-                        style: const TextStyle(fontSize: 16, color: AppColors.textDim),
-                      ),
-                      value: _subcategoryId,
-                      items: [
-                        for (final s in subs)
-                          DropdownMenuItem(value: s.id, child: Text(s.name, style: const TextStyle(fontSize: 16))),
-                      ],
-                      onChanged: _categoryId == null
-                          ? null
-                          : (v) => setState(() => _subcategoryId = v),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                // --- variant boxes (shared by all photos in the batch) ---
-                Text(
-                  'Variant Boxes',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'One box per variant of each photo. Qty sets how many pieces\none "+" tap adds in the catalog.',
-                  style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
-                ),
-                const SizedBox(height: 12),
-                for (var i = 0; i < _boxes.length; i++) _variantBox(i),
-                const SizedBox(height: 12),
-                // "+" adds another variant box for the same image.
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.accent,
-                    side: const BorderSide(color: AppColors.accent, width: 1.4),
-                    minimumSize: const Size.fromHeight(50),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  ),
-                  onPressed: () => setState(() => _boxes.add(_VariantBox())),
-                  icon: const Icon(Icons.add, size: 26),
-                  label: const Text('Add Variant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                ),
-                const SizedBox(height: 24),
-                FilledButton(
-                  onPressed: _saving ? null : _save,
-                  child: _saving
-                      ? Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(color: AppColors.onAccent, strokeWidth: 3),
-                            ),
-                            const SizedBox(width: 12),
-                            Text('Saving $_savedSoFar/$_totalToSave...'),
-                          ],
-                        )
-                      : Text(_photos.length > 1
-                          ? 'Save ${_photos.length} Products'
-                          : 'Save Product'),
-                ),
-                const SizedBox(height: 30),
+                _saveBar(),
               ],
             ),
     );
   }
 
-  /// Multi-photo picker. Empty state = big tap target; once photos are
-  /// selected they become a horizontal filmstrip with remove buttons and
-  /// an "Add More" tile at the end.
-  Widget _photoPicker() {
-    if (_picking) {
-      return Container(
-        height: 150,
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: AppColors.border, width: 1.4),
-        ),
-        child: const Center(child: CircularProgressIndicator(color: AppColors.accent)),
-      );
-    }
-    if (_photos.isEmpty) {
-      return GestureDetector(
+  /// Empty deck: big tap target to start picking photos.
+  Widget _emptyDeck() {
+    return Center(
+      child: GestureDetector(
         onTap: _pickPhotos,
         child: Container(
-          height: 150,
+          margin: const EdgeInsets.all(22),
+          padding: const EdgeInsets.all(30),
           decoration: BoxDecoration(
             color: AppColors.surface,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(color: AppColors.border, width: 1.4),
           ),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: const [
-              Icon(Icons.add_photo_alternate_outlined, size: 46, color: AppColors.accent),
-              SizedBox(height: 10),
-              Text('Tap to add product photos',
-                  style: TextStyle(fontSize: 16, color: AppColors.textDim)),
-              SizedBox(height: 4),
-              Text('Select one or many - each photo becomes a product',
-                  style: TextStyle(fontSize: 13, color: AppColors.textDim)),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(_picking ? Icons.hourglass_top : Icons.add_photo_alternate_outlined,
+                  size: 52, color: AppColors.accent),
+              const SizedBox(height: 12),
+              Text(
+                _picking ? 'Loading photos...' : 'Tap to add product photos',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Select one or many - each photo becomes a product\nyou can assign separately',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+              ),
             ],
           ),
         ),
-      );
-    }
+      ),
+    );
+  }
+
+  /// Horizontal thumbnail strip: tap a thumb to jump to its slide, red X
+  /// to remove it, "Add More" tile at the end.
+  Widget _thumbStrip() {
+    if (_drafts.isEmpty) return const SizedBox.shrink();
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          height: 116,
+          height: 92,
           child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
             scrollDirection: Axis.horizontal,
-            itemCount: _photos.length + 1,
+            itemCount: _drafts.length + 1,
             separatorBuilder: (_, __) => const SizedBox(width: 10),
-            itemBuilder: (_, i) => i == _photos.length ? _addMoreTile() : _photoThumb(i),
+            itemBuilder: (_, i) {
+              if (i == _drafts.length) return _addMoreTile(92);
+              final selected = i == _index;
+              return GestureDetector(
+                onTap: () {
+                  _pageController.animateToPage(
+                    i,
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOutCubic,
+                  );
+                },
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(
+                      color: selected ? AppColors.accent : Colors.transparent,
+                      width: 2.5,
+                    ),
+                  ),
+                  child: SizedBox(
+                    width: 92,
+                    height: 92,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(11),
+                            child: SyncedImage(
+                              photoPath: _drafts[i].photo.relPath,
+                              photoBase64: _drafts[i].photo.base64,
+                              cacheWidth: 200,
+                            ),
+                          ),
+                        ),
+                        // Small slide number badge.
+                        Positioned(
+                          left: 4,
+                          bottom: 4,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.barOverlay,
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: Text(
+                              '${i + 1}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w900,
+                                color: AppColors.text,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          top: 3,
+                          right: 3,
+                          child: GestureDetector(
+                            onTap: () => _removePhoto(i),
+                            child: Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: const BoxDecoration(
+                                color: AppColors.danger,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.close, size: 15, color: Colors.black),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          '${_photos.length} photo${_photos.length == 1 ? '' : 's'} - each will be saved as a separate product',
-          style: const TextStyle(fontSize: 13, color: AppColors.textDim),
         ),
       ],
     );
   }
 
-  /// One selected photo: thumbnail + red remove button.
-  Widget _photoThumb(int index) {
-    return SizedBox(
-      width: 116,
-      height: 116,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: SyncedImage(
-                photoPath: _photos[index].relPath,
-                photoBase64: _photos[index].base64,
-              ),
-            ),
-          ),
-          Positioned(
-            top: 4,
-            right: 4,
-            child: GestureDetector(
-              onTap: () => _removePhoto(index),
-              child: Container(
-                padding: const EdgeInsets.all(3),
-                decoration: const BoxDecoration(
-                  color: AppColors.danger,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.close, size: 16, color: Colors.black),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// "Add More" tile at the end of the filmstrip.
-  Widget _addMoreTile() {
+  /// "Add More" tile at the end of the thumbnail strip.
+  Widget _addMoreTile(double size) {
     return GestureDetector(
       onTap: _pickPhotos,
       child: Container(
-        width: 116,
-        height: 116,
+        width: size,
+        height: size,
         decoration: BoxDecoration(
           color: AppColors.surface,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(13),
           border: Border.all(color: AppColors.accent, width: 1.4),
         ),
         child: const Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.add_photo_alternate_outlined, size: 30, color: AppColors.accent),
-            SizedBox(height: 6),
-            Text('Add More', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.accent)),
+            Icon(Icons.add_photo_alternate_outlined, size: 28, color: AppColors.accent),
+            SizedBox(height: 5),
+            Text('Add More',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.accent)),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// ONE slide = ONE photo with its own assignment: category,
+  /// subcategory, rate and variant boxes. Swipe left/right between the
+  /// photos of the batch.
+  Widget _slide(CatalogProvider catalog, int i) {
+    final showPrice = context.watch<SettingsProvider>().showPrice;
+    final d = _drafts[i];
+    final subs = d.categoryId == null
+        ? <SubcategoryView>[]
+        : catalog
+            .subsOf(d.categoryId!)
+            .map((s) => SubcategoryView(s.id, s.name))
+            .toList();
+
+    return ListView(
+      key: PageStorageKey('slide$i'),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+      children: [
+        // --- this photo (big preview) ---
+        ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: SizedBox(
+            height: 210,
+            child: SyncedImage(
+              photoPath: d.photo.relPath,
+              photoBase64: d.photo.base64,
+              fit: BoxFit.contain,
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Center(
+          child: Text(
+            _drafts.length > 1
+                ? 'Photo ${i + 1} of ${_drafts.length} - swipe for the next'
+                : 'This photo becomes 1 product',
+            style: const TextStyle(fontSize: 12.5, color: AppColors.textDim),
+          ),
+        ),
+        const SizedBox(height: 14),
+        // --- category / subcategory for THIS photo ---
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: AppColors.fieldBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.border, width: 1.3),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              isExpanded: true,
+              hint: const Text('Category', style: TextStyle(fontSize: 16, color: AppColors.textDim)),
+              value: d.categoryId,
+              items: [
+                for (final c in catalog.categories)
+                  DropdownMenuItem(value: c.id, child: Text(c.name, style: const TextStyle(fontSize: 16))),
+              ],
+              onChanged: (v) => setState(() {
+                d.categoryId = v;
+                d.subcategoryId = null;
+              }),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: AppColors.fieldBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.border, width: 1.3),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              isExpanded: true,
+              hint: Text(
+                d.categoryId == null ? 'Select category first' : 'Subcategory',
+                style: const TextStyle(fontSize: 16, color: AppColors.textDim),
+              ),
+              value: d.subcategoryId,
+              items: [
+                for (final s in subs)
+                  DropdownMenuItem(value: s.id, child: Text(s.name, style: const TextStyle(fontSize: 16))),
+              ],
+              onChanged: d.categoryId == null
+                  ? null
+                  : (v) => setState(() => d.subcategoryId = v),
+            ),
+          ),
+        ),
+        if (showPrice) ...[
+          const SizedBox(height: 10),
+          TextField(
+            controller: d.rate,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(
+              labelText: 'Rate / Price (\u20B9)',
+              prefixIcon: Icon(Icons.currency_rupee),
+            ),
+          ),
+        ],
+        const SizedBox(height: 18),
+        // --- variant boxes for THIS photo ---
+        Text(
+          'Variant Boxes',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'One box per variant of this photo. Qty sets how many pieces\none "+" tap adds in the catalog.',
+          style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+        ),
+        const SizedBox(height: 12),
+        for (var b = 0; b < d.boxes.length; b++) _variantBox(d, b),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: AppColors.accent,
+            side: const BorderSide(color: AppColors.accent, width: 1.4),
+            minimumSize: const Size.fromHeight(50),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          ),
+          onPressed: () => setState(() => d.boxes.add(_VariantBox())),
+          icon: const Icon(Icons.add, size: 26),
+          label: const Text('Add Variant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        ),
+      ],
+    );
+  }
+
+  /// Bottom bar: swipe hint dots + the Save All button.
+  Widget _saveBar() {
+    if (_drafts.isEmpty) return const SizedBox.shrink();
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          border: Border(top: BorderSide(color: AppColors.border, width: 1.2)),
+        ),
+        child: FilledButton(
+          onPressed: _saving ? null : _saveAll,
+          child: _saving
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(color: AppColors.onAccent, strokeWidth: 3),
+                    ),
+                    const SizedBox(width: 12),
+                    Text('Saving $_savedSoFar/$_totalToSave...'),
+                  ],
+                )
+              : Text(_drafts.length > 1
+                  ? 'Save All ${_drafts.length} Products'
+                  : 'Save Product'),
         ),
       ),
     );
@@ -424,8 +591,8 @@ class _AddProductScreenState extends State<AddProductScreen> {
 
   /// One variant box: label input + default quantity stepper at the end
   /// + a small remove button.
-  Widget _variantBox(int index) {
-    final box = _boxes[index];
+  Widget _variantBox(_PhotoDraft d, int index) {
+    final box = d.boxes[index];
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
@@ -444,7 +611,6 @@ class _AddProductScreenState extends State<AddProductScreen> {
                 labelText: 'Variant (e.g. Red, 1kg, A)',
                 isDense: true,
               ),
-              onChanged: (_) => setState(() {}),
             ),
           ),
           const SizedBox(width: 8),
@@ -468,9 +634,9 @@ class _AddProductScreenState extends State<AddProductScreen> {
           IconButton(
             tooltip: 'Remove this variant',
             icon: const Icon(Icons.close, size: 22, color: AppColors.textDim),
-            onPressed: _boxes.length <= 1
+            onPressed: d.boxes.length <= 1
                 ? null
-                : () => setState(() => _boxes.removeAt(index).dispose()),
+                : () => setState(() => d.boxes.removeAt(index).dispose()),
           ),
         ],
       ),

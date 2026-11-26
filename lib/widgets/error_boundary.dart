@@ -80,8 +80,10 @@ class _BuildErrorView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final boundary = context.findAncestorStateOfType<_FeatureBoundaryState>();
-    return _ErrorCard(
+    return ErrorCard(
       feature: feature,
+      message: 'This screen could not be shown, but the rest of the app '
+          'keeps working. The issue was reported automatically.',
       onRetry: boundary?.retry,
     );
   }
