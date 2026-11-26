@@ -69,6 +69,29 @@ jobs:
           storeFile=outlet-release.jks
           EOF
 
+      - name: Restore Firebase config from secret
+        # google-services.json carries the project's API key - it must NOT
+        # live in a public repo (GitHub secret scanning flags it, and bots
+        # hammer unrestricted Firebase projects). CI restores it from the
+        # GOOGLE_SERVICES_JSON secret (base64 of the file). Local builds:
+        # keep your own copy in android/app/ (git-ignored).
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "ERROR: GOOGLE_SERVICES_JSON secret is not set."
+            echo "Add the repository secret GOOGLE_SERVICES_JSON = base64 of"
+            echo "android/app/google-services.json  (run: base64 -w0 android/app/google-services.json)."
+            echo "The value is in SETUP-GITHUB-SECRETS.txt (see the SETUP file"
+            echo "shared with the repo owner). Build aborted."
+            exit 1
+          fi
+          echo "$GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json
+          if ! python3 -c "import json,sys; json.load(open('android/app/google-services.json'))" 2>/dev/null; then
+            echo "ERROR: GOOGLE_SERVICES_JSON does not decode to valid JSON."
+            exit 1
+          fi
+
       - name: Pub get
         run: flutter pub get
 

@@ -18,6 +18,9 @@ android/app/*.jks
 # from GitHub Actions secrets (KEYSTORE_BASE64 / KEY_ALIAS / KEY_PASSWORD
 # / STORE_PASSWORD). Local builds: put your own key.properties + jks in
 # android/app/ (both are git-ignored).
+# Firebase google-services.json (contains the API key) is also never
+# committed - CI restores it from the GOOGLE_SERVICES_JSON secret.
+android/app/google-services.json
 android/.gradle/
 android/app/.cxx/
 android/.kotlin/

@@ -121,6 +121,8 @@ Photos sync as downscaled JPEG (base64) inside the Firestore documents (max ~900
 
    **Security note:** the original release keystore was accidentally committed to this public repo and had to be retired (build 11+). Keep the keystore out of git - it is git-ignored (`android/key.properties`, `android/app/*.jks`). Local builds: place your `key.properties` + `.jks` in `android/app/`.
 
+   A fifth secret is required since build 11: `GOOGLE_SERVICES_JSON` = base64 of `android/app/google-services.json` (`base64 -w0 android/app/google-services.json`). The Firebase config file (API key) is also git-ignored - keep your local copy in `android/app/`.
+
 4. Keep the SAME keystore for every future build - Android then installs updates in place (no uninstall, data survives). Losing the keystore means one forced reinstall for all users.
 
 ## In-app OTA update flow
