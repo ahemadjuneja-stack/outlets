@@ -233,19 +233,33 @@ class _InventoryScreenState extends State<InventoryScreen> {
     );
   }
 
-  /// Management sheet for one product: replace photo, stock toggle,
+  /// Management sheet for one product: replace photo, stock toggles,
   /// delete. (Prices appear only when "Show Price" is ON.)
+  ///
+  /// Smart stock logic:
+  /// - SINGLE-VARIANT product: one red Out OF STOCK button that hides the
+  ///   whole image from the catalog (pressing again restores it).
+  /// - MULTI-VARIANT product (e.g. A + B in one photo): one red toggle row
+  ///   PER VARIANT - marking "A" out of stock keeps the image visible in
+  ///   the catalog with a red badge on A (customers can still order B).
   Future<void> _manage(CatalogProvider catalog, Product p) async {
     final showPrice = context.read<SettingsProvider>().showPrice;
+    final labels = <String>{};
+    for (final l in [...p.sizes, ...p.variants]) {
+      if (l.isNotEmpty) labels.add(l);
+    }
+    final labelList = labels.toList();
+    final multi = labelList.length > 1;
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetContext) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -268,15 +282,6 @@ class _InventoryScreenState extends State<InventoryScreen> {
                   const SizedBox(height: 6),
                   Text(money(p.rate), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.accent)),
                 ],
-                if (p.variants.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    p.variants.join('  •  '),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14, color: AppColors.textDim),
-                  ),
-                ],
                 const SizedBox(height: 18),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
@@ -292,36 +297,107 @@ class _InventoryScreenState extends State<InventoryScreen> {
                   icon: const Icon(Icons.photo_camera_outlined, size: 26),
                   label: const Text('Replace Photo', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: p.stockOut ? AppColors.ok : AppColors.danger,
-                    side: BorderSide(color: p.stockOut ? AppColors.ok : AppColors.danger, width: 1.4),
-                    minimumSize: const Size.fromHeight(52),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  ),
-                  onPressed: () async {
-                    Navigator.pop(sheetContext);
-                    await catalog.setStockOut(p, !p.stockOut);
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            p.stockOut
-                                ? '${p.name} marked OUT OF STOCK - removed from the catalog'
-                                : '${p.name} is back in the catalog',
+                const SizedBox(height: 14),
+                if (!multi) ...[
+                  // ---- SINGLE-VARIANT: whole-product stock toggle ----
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: p.stockOut ? AppColors.ok : AppColors.danger,
+                      side: BorderSide(color: p.stockOut ? AppColors.ok : AppColors.danger, width: 1.4),
+                      minimumSize: const Size.fromHeight(52),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: () async {
+                      Navigator.pop(sheetContext);
+                      await catalog.setStockOut(p, !p.stockOut);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              p.stockOut
+                                  ? '${p.name} marked OUT OF STOCK - removed from the catalog'
+                                  : '${p.name} is back in the catalog',
+                            ),
                           ),
-                        ),
-                      );
-                    }
-                  },
-                  icon: Icon(p.stockOut ? Icons.check_circle_outline : Icons.block, size: 26),
-                  label: Text(
-                    p.stockOut ? 'Mark In Stock' : 'Mark Out of Stock',
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                        );
+                      }
+                    },
+                    icon: Icon(p.stockOut ? Icons.check_circle_outline : Icons.block, size: 26),
+                    label: Text(
+                      p.stockOut ? 'Mark In Stock' : 'Mark Out of Stock',
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
+                ] else ...[
+                  // ---- MULTI-VARIANT: one red toggle per variant ----
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 8),
+                    child: Text(
+                      'VARIANT STOCK - a red variant keeps the photo in the catalog, only that variant becomes unorderable',
+                      style: const TextStyle(fontSize: 13, color: AppColors.textDim, height: 1.35),
+                    ),
+                  ),
+                  for (final label in labelList)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface2,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: p.variantStockOut(label) ? AppColors.danger : AppColors.border,
+                          width: 1.3,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.only(left: 14),
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.variantStockOut(label) ? AppColors.danger : AppColors.text,
+                                ),
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: p.variantStockOut(label) ? AppColors.ok : AppColors.danger,
+                            ),
+                            onPressed: () async {
+                              Navigator.pop(sheetContext);
+                              await catalog.setVariantStockOut(p.id, label, !p.variantStockOut(label));
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      p.variantStockOut(label)
+                                          ? '"$label" is back IN STOCK - orderable in the catalog'
+                                          : '"$label" marked OUT OF STOCK - the photo stays in the catalog',
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                            icon: Icon(
+                              p.variantStockOut(label) ? Icons.check_circle_outline : Icons.block,
+                              size: 24,
+                            ),
+                            label: Text(
+                              p.variantStockOut(label) ? 'In Stock' : 'Out of Stock',
+                              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+                const SizedBox(height: 14),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AppColors.danger,

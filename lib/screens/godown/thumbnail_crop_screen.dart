@@ -280,7 +280,7 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                           Flexible(
                             child: Text(
                               'Drag the photo to adjust, pinch to zoom - '
-                              'the frame keeps the ${widget.aspect == 1.0 ? '1:1' : '16:9'} shape',
+                              'the frame keeps the ${widget.aspect == 1.0 ? '1:1' : '9:5'} shape',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                   fontSize: 13.5, color: AppColors.textDim),

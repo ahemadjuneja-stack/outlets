@@ -14,14 +14,14 @@ import 'thumbnail_crop_screen.dart';
 /// all from the same screen. Tap any row (or its pencil icon) to edit
 /// the name and photo of that category / subcategory.
 ///
-/// Thumbnails have FIXED shapes: categories are 1:1 (square),
-/// subcategories are 16:9 (wide). Every photo picked here opens the
-/// cropper first so the vendor can drag/zoom to fit the frame.
+/// Thumbnails have FIXED shapes: categories are 9:5 (wide), subcategories
+/// are 1:1 (square). Every photo picked here opens the cropper first so
+/// the vendor can drag/zoom to fit the frame.
 
-/// Category thumb ratio (square).
-const double _catAspect = 1.0;
-/// Subcategory thumb ratio (wide).
-const double _subAspect = 16 / 9;
+/// Category thumb ratio (wide 9:5).
+const double _catAspect = 9 / 5;
+/// Subcategory thumb ratio (square).
+const double _subAspect = 1.0;
 
 /// Manages categories and subcategories from one screen.
 class ManageCategoriesScreen extends StatefulWidget {
@@ -151,8 +151,9 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
                     child: SizedBox(
-                      width: 62,
-                      height: 62,
+                      // Category thumbs are wide (9:5).
+                      width: 90,
+                      height: 50,
                       child: SyncedImage(photoPath: c.photoPath, photoBase64: c.photoBase64),
                     ),
                   ),
@@ -208,9 +209,9 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
                     child: SizedBox(
-                      // Subcategory thumbs are wide (16:9).
-                      width: 96,
-                      height: 54,
+                      // Subcategory thumbs are square (1:1).
+                      width: 62,
+                      height: 62,
                       child: SyncedImage(photoPath: s.photoPath, photoBase64: s.photoBase64),
                     ),
                   ),
@@ -269,7 +270,9 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
         builder: (_) => ThumbnailCropScreen(
           sourcePath: picked.path,
           aspect: aspect,
-          title: aspect == 1.0 ? 'Category Thumbnail (1:1)' : 'Subcategory Thumbnail (16:9)',
+          title: aspect == _catAspect
+              ? 'Category Thumbnail (9:5)'
+              : 'Subcategory Thumbnail (1:1)',
         ),
       ),
     );
@@ -301,8 +304,8 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                     }
                   },
                   child: Container(
-                    height: 132,
-                    width: 132,
+                    height: 100,
+                    width: 180,
                     decoration: BoxDecoration(
                       color: AppColors.fieldBg,
                       borderRadius: BorderRadius.circular(14),
@@ -314,7 +317,7 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                             children: [
                               Icon(Icons.add_photo_alternate_outlined, size: 34, color: AppColors.accent),
                               SizedBox(height: 6),
-                              Text('Thumbnail (1:1)', style: TextStyle(fontSize: 12.5, color: AppColors.textDim)),
+                              Text('Thumbnail (9:5)', style: TextStyle(fontSize: 12.5, color: AppColors.textDim)),
                             ],
                           )
                         : ClipRRect(
@@ -398,20 +401,20 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                   }
                 },
                 child: Container(
-                  height: 96,
-                  width: double.infinity,
+                  height: 132,
+                  width: 132,
                   decoration: BoxDecoration(
                     color: AppColors.fieldBg,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: AppColors.border, width: 1.3),
                   ),
                   child: photo == null
-                      ? const Row(
+                      ? const Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Icon(Icons.add_photo_alternate_outlined, size: 30, color: AppColors.accent),
-                            SizedBox(width: 8),
-                            Text('Thumbnail (16:9)', style: TextStyle(fontSize: 13, color: AppColors.textDim)),
+                            SizedBox(height: 6),
+                            Text('Thumbnail (1:1)', style: TextStyle(fontSize: 13, color: AppColors.textDim)),
                           ],
                         )
                       : ClipRRect(
@@ -593,48 +596,94 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
     name.dispose();
   }
 
+  /// TWO-STEP delete for a category: (1) initial confirmation, then (2) a
+  /// final warning that spells out the consequences. Two separate taps
+  /// are needed, so accidental deletions are practically impossible.
   Future<void> _confirmDeleteCategory(Category c) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: Text('Delete "${c.name}"?'),
         content: const Text(
-          'Its subcategories and products will be hidden from the catalog.\n\nYou can restore it from Recently Deleted.',
+          'Its subcategories and products will be hidden from the catalog.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.black),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: const Text('Continue'),
           ),
         ],
       ),
     );
-    if (ok == true) {
+    if (ok != true) return;
+    // ---- STEP 2: final verification ----
+    final really = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Are you absolutely sure?'),
+        content: Text(
+          'FINAL WARNING: deleting "${c.name}" hides its subcategories AND all '
+          'their products from the catalog on every device.\n\n'
+          'You can restore it from Recently Deleted within 30 days.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep It')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.black),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Yes, Delete'),
+          ),
+        ],
+      ),
+    );
+    if (really == true) {
       await context.read<CatalogProvider>().deleteCategory(c);
     }
   }
 
+  /// TWO-STEP delete for a subcategory, same flow as categories.
   Future<void> _confirmDeleteSub(CatalogProvider catalog, Subcategory s) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: Text('Delete "${s.name}"?'),
         content: const Text(
-          'Its products will be hidden from the catalog.\n\nYou can restore it from Recently Deleted.',
+          'Its products will be hidden from the catalog.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.black),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: const Text('Continue'),
           ),
         ],
       ),
     );
-    if (ok == true) {
+    if (ok != true) return;
+    // ---- STEP 2: final verification ----
+    final really = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Are you absolutely sure?'),
+        content: Text(
+          'FINAL WARNING: deleting "${s.name}" hides ALL of its products '
+          'from the catalog on every device.\n\n'
+          'You can restore it from Recently Deleted within 30 days.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep It')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.black),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Yes, Delete'),
+          ),
+        ],
+      ),
+    );
+    if (really == true) {
       await context.read<CatalogProvider>().deleteSubcategory(s);
     }
   }

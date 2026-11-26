@@ -17,11 +17,11 @@ import 'state/orders_provider.dart';
 import 'state/settings_provider.dart';
 import 'widgets/error_boundary.dart';
 
-Future<void> main() {
+Future<void> main() async {
   // Everything runs inside a guarded zone: an uncaught async error can
   // never crash or freeze the app - it is reported to Crashlytics and
   // the UI stays responsive.
-  return runZonedGuarded(() async {
+  await runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
 
     // Build/layout failures show our dark-blue fallback card instead of

@@ -19,6 +19,10 @@ class SyncedImage extends StatelessWidget {
   final double? width;
   final double? height;
 
+  /// Decodes the image at this pixel width instead of full resolution -
+  /// big photos (e.g. 12MP) decode instantly and swipe without stutter.
+  final int? cacheWidth;
+
   const SyncedImage({
     super.key,
     this.photoPath,
@@ -26,6 +30,7 @@ class SyncedImage extends StatelessWidget {
     this.fit = BoxFit.cover,
     this.width,
     this.height,
+    this.cacheWidth,
   });
 
   @override
@@ -34,12 +39,12 @@ class SyncedImage extends StatelessWidget {
     if (photoPath != null && photoPath!.isNotEmpty) {
       final f = File(ImageStore.absPathOf(photoPath!));
       if (f.existsSync()) {
-        child = Image.file(f, fit: fit, width: width, height: height);
+        child = Image.file(f, fit: fit, width: width, height: height, cacheWidth: cacheWidth);
       }
     }
     if (child == null && photoBase64 != null && photoBase64!.isNotEmpty) {
       try {
-        child = Image.memory(base64Decode(photoBase64!), fit: fit, width: width, height: height);
+        child = Image.memory(base64Decode(photoBase64!), fit: fit, width: width, height: height, cacheWidth: cacheWidth);
       } catch (_) {}
     }
     if (child == null) {
@@ -732,9 +737,10 @@ class _ZoomablePhotoState extends State<ZoomablePhoto>
   }
 }
 
-/// The OUTLET brand wordmark - "OUT" (white) + "LET" (gold) rendered as
-/// TEXT in ONE straight horizontal line (like the app icon, but laid out
-/// sideways instead of stacked). Every letter is animated:
+/// The OUTLET brand wordmark - a clean, bold, rounded geometric LOWERCASE
+/// "outlet" ("out" white + "let" gold) in one straight horizontal line,
+/// like the app icon laid out sideways. No tagline. Every letter is
+/// animated:
 ///   1. staggered slide-up + fade entrance, then
 ///   2. an endless gentle wave (each letter bobs slightly out of phase),
 ///   3. with a soft golden shimmer sweeping across the whole wordmark.
@@ -757,8 +763,9 @@ class _OutletLogoState extends State<OutletLogo>
     duration: const Duration(milliseconds: 2600),
   )..repeat();
 
-  static const List<String> _letters = ['O', 'U', 'T', 'L', 'E', 'T'];
-  static const int _goldFrom = 3; // letters[3..5] ("LET") are gold
+  // Lowercase rounded wordmark: "out" (white) + "let" (gold).
+  static const List<String> _letters = ['o', 'u', 't', 'l', 'e', 't'];
+  static const int _goldFrom = 3; // letters[3..5] ("let") are gold
 
   @override
   void dispose() {
@@ -770,7 +777,7 @@ class _OutletLogoState extends State<OutletLogo>
   @override
   Widget build(BuildContext context) {
     final h = widget.height;
-    final fontSize = h * 0.82;
+    final fontSize = h * 0.92;
     const letterSpacing = 0.5;
 
     return AnimatedBuilder(
@@ -824,7 +831,9 @@ class _OutletLogoState extends State<OutletLogo>
           _letters[i],
           style: TextStyle(
             fontSize: fontSize,
-            fontWeight: FontWeight.w900,
+            // Poppins ExtraBold: thick, modern, rounded geometric sans.
+            fontFamily: 'Poppins',
+            fontWeight: FontWeight.w800,
             letterSpacing: letterSpacing,
             color: i >= _goldFrom ? AppColors.accent : AppColors.text,
             height: 1.0,

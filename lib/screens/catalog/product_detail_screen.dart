@@ -97,6 +97,10 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
   Widget build(BuildContext context) {
     final products = widget.products;
     final p = products[_index];
+    // Decode photos at ~screen resolution instead of full size (12MP
+    // photos decode instantly - the #1 cause of swipe stutter).
+    final cacheW =
+        (MediaQuery.of(context).size.width * MediaQuery.of(context).devicePixelRatio).round();
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -113,6 +117,9 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
               physics: _viewerLocked
                   ? const NeverScrollableScrollPhysics()
                   : const PageScrollPhysics(),
+              // Pre-builds the NEIGHBOUR pages so their photos are already
+              // decoded and painted when the swipe starts - buttery smooth.
+              allowImplicitScrolling: true,
               itemCount: products.length,
               onPageChanged: (i) {
                 // Reset the zoom of the page we are leaving.
@@ -122,7 +129,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                   _viewerLocked = false;
                 });
               },
-              itemBuilder: (_, i) => _photoPage(products[i], i),
+              itemBuilder: (_, i) => _photoPage(products[i], i, cacheW),
             ),
           ),
           _panel(p),
@@ -131,30 +138,34 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
     );
   }
 
-  Widget _photoPage(Product p, int i) {
+  Widget _photoPage(Product p, int i, int cacheW) {
     final controller =
         _zoomControllers.putIfAbsent(i, TransformationController.new);
-    return Container(
-      color: AppColors.photoBg,
-      // Clip so a zoomed/panned photo can never bleed onto other pages,
-      // the panel or the app borders.
-      child: ClipRect(
-        child: ZoomablePhoto(
-          controller: controller,
-          // Only the page the user is LOOKING AT may freeze the swipe.
-          onLockChanged: i == _index
-              ? (locked) {
-                  if (mounted && _viewerLocked != locked) {
-                    setState(() => _viewerLocked = locked);
+    return RepaintBoundary(
+      // Its own repaint layer: swiping never re-rasterizes the other pages.
+      child: Container(
+        color: AppColors.photoBg,
+        // Clip so a zoomed/panned photo can never bleed onto other pages,
+        // the panel or the app borders.
+        child: ClipRect(
+          child: ZoomablePhoto(
+            controller: controller,
+            // Only the page the user is LOOKING AT may freeze the swipe.
+            onLockChanged: i == _index
+                ? (locked) {
+                    if (mounted && _viewerLocked != locked) {
+                      setState(() => _viewerLocked = locked);
+                    }
                   }
-                }
-              : null,
-          child: SyncedImage(
-            photoPath: p.photoPath,
-            photoBase64: p.photoBase64,
-            // contain = ANY aspect ratio fits inside the area without
-            // touching the borders or the panel below.
-            fit: BoxFit.contain,
+                : null,
+            child: SyncedImage(
+              photoPath: p.photoPath,
+              photoBase64: p.photoBase64,
+              // contain = ANY aspect ratio fits inside the area without
+              // touching the borders or the panel below.
+              fit: BoxFit.contain,
+              cacheWidth: cacheW,
+            ),
           ),
         ),
       ),

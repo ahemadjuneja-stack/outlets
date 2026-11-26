@@ -96,9 +96,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
-  /// Slim strip: ONLY the customer name in a big font with the date and
-  /// time below it in a small font, plus a compact status chip - nothing
-  /// else, so the list scans fast.
+  /// Slim strip: the customer name big and bold, the SHOP NAME and CITY
+  /// clearly together on the second line (with icons), the date + time
+  /// below in small text, and a compact status chip.
   Widget _tile(Order o) {
     final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
     final when =
@@ -106,6 +106,10 @@ class _OrdersScreenState extends State<OrdersScreen> {
     final name = o.customerName.isNotEmpty
         ? o.customerName
         : (o.shopName.isNotEmpty ? o.shopName : 'Order');
+    final shopCity = [
+      if (o.shopName.isNotEmpty) o.shopName,
+      if (o.city.isNotEmpty) o.city,
+    ].where((e) => e.isNotEmpty).join('  •  ');
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
@@ -134,6 +138,28 @@ class _OrdersScreenState extends State<OrdersScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
                       ),
+                      if (shopCity.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            const Icon(Icons.storefront_outlined,
+                                size: 15, color: AppColors.accent),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                shopCity,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.accent,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 3),
                       Text(
                         when,
