@@ -2,17 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:provider/provider.dart';
 
+import '../../app_theme.dart';
 import '../../models.dart';
 import '../../state/catalog_provider.dart';
 import '../../widgets/common.dart';
 import '../settings_screen.dart';
 import 'product_detail_screen.dart';
 
-/// Catalog tab - photo-first gallery in 3 levels. Category and
-/// subcategory names sit BELOW their thumbnails (clean photos):
-///   Level 1: Categories      (9:5 clean thumbnails)
-///   Level 2: Subcategories   (1:1 clean thumbnails)
-///   Level 3: Products        (natural-ratio gallery) -> swipe gallery
+/// Catalog tab - Pinterest-style: ONLY PHOTOS, no text on any tile.
+///   Level 1: Categories      (natural-ratio image tiles)
+///   Level 2: Subcategories   (natural-ratio image tiles)
+///   Level 3: Products        (natural-ratio image tiles) -> swipe gallery
+/// Where you are is shown in the app bar title; tiles themselves carry
+/// no labels - the photos ARE the interface.
 class CatalogScreen extends StatefulWidget {
   const CatalogScreen({super.key});
 
@@ -103,17 +105,17 @@ class _CatalogScreenState extends State<CatalogScreen> {
   // ------------------------------ Level 1 ------------------------------
 
   Widget _level1(CatalogProvider catalog) {
-    return _grid(
-      items: catalog.categories,
-      photoAspect: 9 / 5, // 9:5 category thumbnails
-      narrowCount: 2,
-      wideCount: 3,
-      builder: (c) => ThumbCard(
-        photoPath: c.photoPath,
-        photoBase64: c.photoBase64,
-        label: c.name,
-        onTap: () => setState(() => _categoryId = c.id),
-      ),
+    final items = catalog.categories;
+    return _masonry(
+      itemCount: items.length,
+      tile: (i) {
+        final c = items[i];
+        return _ImageTile(
+          photoPath: c.photoPath,
+          photoBase64: c.photoBase64,
+          onTap: () => setState(() => _categoryId = c.id),
+        );
+      },
     );
   }
 
@@ -128,26 +130,24 @@ class _CatalogScreenState extends State<CatalogScreen> {
         subtitle: 'Add subcategories from the Godown tab.',
       );
     }
-    return _grid(
-      items: subs,
-      photoAspect: 1 / 1, // 1:1 square subcategory thumbnails
-      narrowCount: 2, // bigger thumbnails
-      wideCount: 3,
-      builder: (s) => ThumbCard(
-        photoPath: s.photoPath,
-        photoBase64: s.photoBase64,
-        label: s.name,
-        onTap: () => setState(() => _subcategoryId = s.id),
-      ),
+    return _masonry(
+      itemCount: subs.length,
+      tile: (i) {
+        final s = subs[i];
+        return _ImageTile(
+          photoPath: s.photoPath,
+          photoBase64: s.photoBase64,
+          onTap: () => setState(() => _subcategoryId = s.id),
+        );
+      },
     );
   }
 
   // ------------------------------ Level 3 ------------------------------
 
-  /// Products: bigger photo-gallery tiles in their NATURAL aspect ratios
-  /// (16:9, 1:1, 4:3 - whatever each photo is). The full image is always
-  /// visible; tapping opens the swipeable detail view with the variant
-  /// rows.
+  /// Products: Pinterest-style image-only tiles in their NATURAL aspect
+  /// ratios (16:9, 1:1, 4:3 - whatever each photo is). Tapping a tile
+  /// opens the swipeable detail view with the variant rows.
   Widget _level3(CatalogProvider catalog, Subcategory sub) {
     final products = catalog.catalogProductsOf(sub.id);
     if (products.isEmpty) {
@@ -157,33 +157,22 @@ class _CatalogScreenState extends State<CatalogScreen> {
         subtitle: 'Products may be out of stock or not added yet.\nManage them from the Godown tab.',
       );
     }
-    return LayoutBuilder(
-      builder: (context, cons) {
-        final count = cons.maxWidth > 840 ? 3 : 2;
-        return MasonryGridView.count(
-          padding: const EdgeInsets.all(14),
-          crossAxisCount: count,
-          mainAxisSpacing: 14,
-          crossAxisSpacing: 14,
-          itemCount: products.length,
-          itemBuilder: (_, i) {
-            final p = products[i];
-            return NaturalGalleryCard(
-              photoPath: p.photoPath,
-              photoBase64: p.photoBase64,
-              label: p.name,
-              sublabel: p.variants.isNotEmpty ? '${p.variants.length} variants' : null,
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => ProductDetailScreen(
-                      products: products,
-                      initialIndex: i,
-                      title: sub.name,
-                    ),
-                  ),
-                );
-              },
+    return _masonry(
+      itemCount: products.length,
+      tile: (i) {
+        final p = products[i];
+        return _ImageTile(
+          photoPath: p.photoPath,
+          photoBase64: p.photoBase64,
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => ProductDetailScreen(
+                  products: products,
+                  initialIndex: i,
+                  title: sub.name,
+                ),
+              ),
             );
           },
         );
@@ -193,38 +182,52 @@ class _CatalogScreenState extends State<CatalogScreen> {
 
   // ------------------------------ grid --------------------------------
 
-  /// Grid of photo tiles whose name bar sits BELOW the photo (clean
-  /// thumbnails - no text on the image). The tile ratio is computed from
-  /// the photo aspect + the fixed label bar height so the photo is shown
-  /// completely without cropping.
-  Widget _grid<T>({
-    required List<T> items,
-    required double photoAspect,
-    required int narrowCount,
-    required int wideCount,
-    required Widget Function(T) builder,
-  }) {
-    const labelHeight = 40.0; // the name bar below each thumbnail
-    const gap = 14.0;
-    const padding = 14.0;
+  /// Pinterest-style masonry: every tile is as wide as its column and as
+  /// tall as its photo needs (natural ratio) - nothing is cropped and no
+  /// text is shown, just clean photos.
+  Widget _masonry({required int itemCount, required Widget Function(int) tile}) {
     return LayoutBuilder(
       builder: (context, cons) {
-        final count = cons.maxWidth > 840 ? wideCount : narrowCount;
-        final tileW =
-            (cons.maxWidth - 2 * padding - gap * (count - 1)) / count;
-        final tileH = tileW / photoAspect + labelHeight;
-        return GridView.builder(
-          padding: const EdgeInsets.all(padding),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: count,
-            childAspectRatio: tileW / tileH,
-            mainAxisSpacing: gap,
-            crossAxisSpacing: gap,
-          ),
-          itemCount: items.length,
-          itemBuilder: (_, i) => builder(items[i]),
+        final count = cons.maxWidth > 840 ? 3 : 2;
+        return MasonryGridView.count(
+          padding: const EdgeInsets.all(12),
+          crossAxisCount: count,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+          itemCount: itemCount,
+          itemBuilder: (context, i) => tile(i),
         );
       },
+    );
+  }
+}
+
+/// A pure image tile: photo at its natural aspect ratio, rounded corners,
+/// no label, no badge - tapping it triggers [onTap].
+class _ImageTile extends StatelessWidget {
+  final String? photoPath;
+  final String? photoBase64;
+  final VoidCallback? onTap;
+
+  const _ImageTile({this.photoPath, this.photoBase64, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppColors.border, width: 1.2),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: NaturalPhoto(
+          photoPath: photoPath,
+          photoBase64: photoBase64,
+          fit: BoxFit.cover,
+        ),
+      ),
     );
   }
 }

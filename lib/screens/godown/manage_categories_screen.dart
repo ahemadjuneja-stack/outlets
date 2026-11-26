@@ -8,7 +8,10 @@ import '../../models.dart';
 import '../../state/catalog_provider.dart';
 import '../../widgets/common.dart';
 
-/// Add and delete categories & subcategories.
+/// ONE place for everything about categories & subcategories:
+/// add (name + thumbnail), rename, replace the thumbnail and delete -
+/// all from the same screen. Tap any row (or its pencil icon) to edit
+/// the name and photo of that category / subcategory.
 class ManageCategoriesScreen extends StatefulWidget {
   const ManageCategoriesScreen({super.key});
 
@@ -28,10 +31,12 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           _sectionHeader('CATEGORIES', '${catalog.categories.length}'),
+          _hint('Tap a category to rename it or change its photo'),
           _addTile('Add Category', () => _showAddCategoryDialog()),
           ...catalog.categories.map((c) => _categoryRow(catalog, c)),
           const SizedBox(height: 26),
           _sectionHeader('SUBCATEGORIES', '${catalog.subcategories.length}'),
+          _hint('Tap a subcategory to rename it or change its photo'),
           _addTile('Add Subcategory', () => _showAddSubcategoryDialog(catalog)),
           _filterRow(catalog),
           ..._filteredSubs(catalog).map((s) => _subRow(catalog, s)),
@@ -124,25 +129,41 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
       ),
       child: Row(
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              width: 62,
-              height: 62,
-              child: SyncedImage(photoPath: c.photoPath, photoBase64: c.photoBase64),
+          // Tap the row to edit name + thumbnail.
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => _showEditCategoryDialog(c),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      width: 62,
+                      height: 62,
+                      child: SyncedImage(photoPath: c.photoPath, photoBase64: c.photoBase64),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 4),
+                        Text('$subCount subcategories', style: const TextStyle(fontSize: 13.5, color: AppColors.textDim)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 4),
-                Text('$subCount subcategories', style: const TextStyle(fontSize: 13.5, color: AppColors.textDim)),
-              ],
-            ),
+          IconButton(
+            tooltip: 'Edit name & thumbnail',
+            icon: const Icon(Icons.edit, color: AppColors.accent, size: 24),
+            onPressed: () => _showEditCategoryDialog(c),
           ),
           IconButton(
             tooltip: 'Delete category',
@@ -165,26 +186,42 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
       ),
       child: Row(
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              width: 62,
-              height: 62,
-              child: SyncedImage(photoPath: s.photoPath, photoBase64: s.photoBase64),
+          // Tap the row to edit name + thumbnail.
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => _showEditSubcategoryDialog(s),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      width: 62,
+                      height: 62,
+                      child: SyncedImage(photoPath: s.photoPath, photoBase64: s.photoBase64),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 4),
+                        Text('in ${catalog.categoryNameOfSub(s.id)}',
+                            style: const TextStyle(fontSize: 13.5, color: AppColors.textDim)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 4),
-                Text('in ${catalog.categoryNameOfSub(s.id)}',
-                    style: const TextStyle(fontSize: 13.5, color: AppColors.textDim)),
-              ],
-            ),
+          IconButton(
+            tooltip: 'Edit name & thumbnail',
+            icon: const Icon(Icons.edit, color: AppColors.accent, size: 24),
+            onPressed: () => _showEditSubcategoryDialog(s),
           ),
           IconButton(
             tooltip: 'Delete subcategory',
@@ -196,9 +233,20 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
     );
   }
 
+  Widget _hint(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 10),
+      child: Text(
+        text,
+        style: const TextStyle(fontSize: 13, color: AppColors.textDim),
+      ),
+    );
+  }
+
   // ----------------------------- dialogs --------------------------------
 
   Future<void> _showAddCategoryDialog() async {
+    final catalog = context.read<CatalogProvider>();
     final name = TextEditingController();
     ImportedPhoto? photo;
     await showDialog(
@@ -254,7 +302,7 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
             FilledButton(
               onPressed: () {
                 if (name.text.trim().isEmpty) return;
-                context.read<CatalogProvider>().addCategory(name.text, photo?.relPath, photo?.base64);
+                catalog.addCategory(name.text, photo?.relPath, photo?.base64);
                 Navigator.pop(dialogCtx);
               },
               child: const Text('Save'),
@@ -365,6 +413,150 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
         ),
       ),
     );
+    name.dispose();
+  }
+
+  /// Combined edit dialog: rename the category AND replace its thumbnail
+  /// in one place (tap the photo box inside the dialog to pick a new one).
+  Future<void> _showEditCategoryDialog(Category c) async {
+    final catalog = context.read<CatalogProvider>();
+    final name = TextEditingController(text: c.name);
+    ImportedPhoto? newPhoto;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => StatefulBuilder(
+        builder: (dialogCtx, setDialog) => AlertDialog(
+          title: Text('Edit "${c.name}"'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onTap: () async {
+                  final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+                  if (picked != null) {
+                    final imported = await ImageStore.import(picked.path, maxEdge: 640, quality: 68);
+                    setDialog(() => newPhoto = imported);
+                  }
+                },
+                child: Container(
+                  height: 140,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: AppColors.fieldBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.border, width: 1.3),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(13),
+                    child: SyncedImage(
+                      photoPath: newPhoto?.relPath ?? c.photoPath,
+                      photoBase64: newPhoto?.base64 ?? c.photoBase64,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text('Tap the photo to replace the thumbnail',
+                  style: TextStyle(fontSize: 13, color: AppColors.textDim)),
+              const SizedBox(height: 14),
+              TextField(
+                controller: name,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'Category Name'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogCtx, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogCtx, true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      final n = name.text.trim();
+      if (n.isNotEmpty && n != c.name) {
+        await catalog.renameCategory(c.id, n);
+      }
+      if (newPhoto != null) {
+        await catalog.updateCategoryThumb(c.id, newPhoto!.relPath, newPhoto!.base64);
+      }
+    }
+    name.dispose();
+  }
+
+  /// Combined edit dialog: rename the subcategory AND replace its
+  /// thumbnail in one place.
+  Future<void> _showEditSubcategoryDialog(Subcategory s) async {
+    final catalog = context.read<CatalogProvider>();
+    final name = TextEditingController(text: s.name);
+    ImportedPhoto? newPhoto;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => StatefulBuilder(
+        builder: (dialogCtx, setDialog) => AlertDialog(
+          title: Text('Edit "${s.name}"'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onTap: () async {
+                  final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+                  if (picked != null) {
+                    final imported = await ImageStore.import(picked.path, maxEdge: 640, quality: 68);
+                    setDialog(() => newPhoto = imported);
+                  }
+                },
+                child: Container(
+                  height: 140,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: AppColors.fieldBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.border, width: 1.3),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(13),
+                    child: SyncedImage(
+                      photoPath: newPhoto?.relPath ?? s.photoPath,
+                      photoBase64: newPhoto?.base64 ?? s.photoBase64,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text('Tap the photo to replace the thumbnail',
+                  style: TextStyle(fontSize: 13, color: AppColors.textDim)),
+              const SizedBox(height: 14),
+              TextField(
+                controller: name,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'Subcategory Name'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogCtx, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogCtx, true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      final n = name.text.trim();
+      if (n.isNotEmpty && n != s.name) {
+        await catalog.renameSubcategory(s.id, n);
+      }
+      if (newPhoto != null) {
+        await catalog.updateSubcategoryThumb(s.id, newPhoto!.relPath, newPhoto!.base64);
+      }
+    }
     name.dispose();
   }
 

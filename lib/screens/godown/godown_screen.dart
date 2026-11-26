@@ -7,7 +7,6 @@ import '../../state/auth_provider.dart';
 import '../../state/catalog_provider.dart';
 import '../../state/orders_provider.dart';
 import '../../widgets/common.dart';
-import 'edit_names_thumbs_screen.dart';
 import 'inventory_screen.dart';
 import 'manage_categories_screen.dart';
 import 'orders_screen.dart';
@@ -17,8 +16,8 @@ import '../settings_screen.dart';
 /// Godown tab - clean minimal home for shop staff:
 ///   1. Orders strip FIRST (the ONLY Orders entry), with a red badge
 ///      count of pending orders - no second Orders icon below it.
-///   2. 1:1 square icons with short labels: Inventory,
-///      Edit Name & Photo, Categories.
+///   2. 1:1 square icons with short labels: Inventory, Categories
+///      (adding, renaming and thumbnails all happen there).
 ///   3. Recently Deleted at the bottom.
 class GodownScreen extends StatelessWidget {
   const GodownScreen({super.key});
@@ -79,11 +78,6 @@ class GodownScreen extends StatelessWidget {
                   label: 'Inventory',
                   sublabel: '${catalog.inventoryProducts.length} items',
                   onTap: () => _go(context, const InventoryScreen()),
-                ),
-                _SquareTile(
-                  icon: Icons.edit_outlined,
-                  label: 'Edit Name & Photo',
-                  onTap: () => _go(context, const EditNamesThumbsScreen()),
                 ),
                 _SquareTile(
                   icon: Icons.category_outlined,

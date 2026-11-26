@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -32,6 +34,10 @@ class OrderDetailScreen extends StatefulWidget {
 class _OrderDetailScreenState extends State<OrderDetailScreen> {
   List<OrderItem>? _items;
 
+  /// Photo files recovered from the live product or the Recently Deleted
+  /// snapshot for old items whose own snapshot has no photo.
+  final Map<int?, String> _photoPaths = {};
+
   @override
   void initState() {
     super.initState();
@@ -39,8 +45,56 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   }
 
   Future<void> _loadItems() async {
-    final items = await LocalDb.I.orderItems(widget.orderId);
+    var items = await LocalDb.I.orderItems(widget.orderId);
+    items = await _recoverItemPhotos(items);
     if (mounted) setState(() => _items = items);
+  }
+
+  /// Order items carry a full snapshot (photo, name, rate, qty) taken
+  /// when the order was placed, so products deleted from the catalog
+  /// afterwards STILL appear in old orders (with an OUT OF STOCK label).
+  /// Some older items have no photo in their snapshot - this fills the
+  /// photo from the live product or from the Recently Deleted recovery
+  /// snapshot, so the image always shows.
+  Future<List<OrderItem>> _recoverItemPhotos(List<OrderItem> items) async {
+    if (items.isEmpty) return items;
+    final catalog = context.read<CatalogProvider>();
+    final Map<String, Map<String, dynamic>> tombs;
+    try {
+      tombs = await LocalDb.I.productTombstoneSnapshots();
+    } catch (_) {
+      tombs = {};
+    }
+    final out = <OrderItem>[];
+    for (final it in items) {
+      var photoBase64 = it.photoBase64;
+      String? photoPath;
+      if ((photoBase64 == null || photoBase64!.isEmpty) && it.productId.isNotEmpty) {
+        final live = catalog.productById(it.productId);
+        final snap = tombs[it.productId];
+        final b64 = live?.photoBase64 ?? (snap?['photo_base64'] as String?);
+        if (b64 != null && b64.isNotEmpty) photoBase64 = b64;
+        photoPath = live?.photoPath ?? (snap?['photo_path'] as String?);
+        if (photoPath != null && photoPath.isEmpty) photoPath = null;
+        if (photoPath != null && it.dbId != null) _photoPaths[it.dbId] = photoPath;
+      }
+      if (photoBase64 == it.photoBase64) {
+        out.add(it);
+      } else {
+        out.add(OrderItem(
+          dbId: it.dbId,
+          orderId: it.orderId,
+          productId: it.productId,
+          name: it.name,
+          rate: it.rate,
+          size: it.size,
+          variant: it.variant,
+          qty: it.qty,
+          photoBase64: photoBase64,
+        ));
+      }
+    }
+    return out;
   }
 
   /// Watched so the status chip/button rebuild right after Mark as Done.
@@ -215,10 +269,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     final showPrice = context.watch<SettingsProvider>().showPrice;
     final catalog = context.watch<CatalogProvider>();
     final label = _labelOf(it);
-    // The live product (may be null if it was deleted later - order
-    // history still keeps the snapshot).
+    // The live product (null if it was deleted later - the order then
+    // shows the item snapshot with an OUT OF STOCK label).
     final product = it.productId.isEmpty ? null : catalog.productById(it.productId);
-    final isVariantOut = product != null && label.isNotEmpty && product.variantStockOut(label);
+    final productGone = product == null;
     final wholeOut = product != null && product.stockOut;
 
     return Container(
@@ -233,19 +287,24 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Photo at its NATURAL aspect ratio (Pinterest style - any
-          // ratio fits) with the red stock toggle INSIDE the photo.
-          // Tap (outside the toggle) opens the full-screen viewer.
+          // ratio fits) with the red stock chip INSIDE the photo.
+          // Deleted products (or fully out-of-stock products without a
+          // variant label) get a solid OUT OF STOCK label. Tap (outside
+          // the chip) opens the full-screen viewer.
           NaturalPhoto(
+            photoPath: _photoPaths[it.dbId],
             photoBase64: it.photoBase64,
             onTap: () => _openViewer(it),
-            overlay: label.isNotEmpty
-                ? _stockChip(
-                    product: product,
-                    label: label,
-                    isOut: isVariantOut || wholeOut,
-                    alreadyWholeOut: wholeOut,
-                  )
-                : null,
+            overlay: productGone || (wholeOut && label.isEmpty)
+                ? _goneStockBadge()
+                : label.isNotEmpty
+                    ? _stockChip(
+                        product: product,
+                        label: label,
+                        isOut: (product != null && label.isNotEmpty && product.variantStockOut(label)) || wholeOut,
+                        alreadyWholeOut: wholeOut,
+                      )
+                    : null,
           ),
           // The same comfortable customer-size box: big, clear text of
           // what the customer ordered.
@@ -264,6 +323,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 19.5, fontWeight: FontWeight.w800),
                       ),
+                      if (productGone) ...[
+                        const SizedBox(height: 5),
+                        const Text(
+                          'OUT OF STOCK - no longer in the catalog',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.danger),
+                        ),
+                      ],
                       const SizedBox(height: 6),
                       Text(
                         showPrice
@@ -293,6 +359,30 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Solid red OUT OF STOCK label for products that no longer exist in
+  /// the catalog (deleted) or are fully out of stock - static, nothing
+  /// to toggle.
+  Widget _goneStockBadge() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: AppColors.danger,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.block, size: 16, color: Colors.black),
+          SizedBox(width: 6),
+          Text(
+            'OUT OF STOCK',
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, letterSpacing: 0.4, color: Colors.black),
           ),
         ],
       ),

@@ -113,6 +113,16 @@ class SyncService extends ChangeNotifier {
       for (var i = 0; i < o.items.length; i++) {
         batch.set(ref.collection('items').doc('$i'), o.items[i].toRemoteMap());
       }
+      // Delete item docs left over from an earlier push (items removed
+      // from the order meanwhile), so every device sees the exact same
+      // history - no ghost items ever come back.
+      try {
+        final existing = await ref.collection('items').get();
+        for (final d in existing.docs) {
+          final idx = int.tryParse(d.id);
+          if (idx != null && idx >= o.items.length) batch.delete(d.reference);
+        }
+      } catch (_) {}
       await batch.commit();
       await LocalDb.I.clearOrderDirty(o.id);
     }
@@ -162,9 +172,12 @@ class SyncService extends ChangeNotifier {
         if (upd > maxUpd) maxUpd = upd;
         final created = ((data['createdAt'] as num?) ?? 0).toInt();
         if (created < historyCutoff) continue; // older than 1 month
-        final itemsSnap = await d.reference.collection('items').get();
-        final items = itemsSnap.docs.map((it) => _orderItemDocToLocal(it.data())).toList();
-        await LocalDb.I.upsertOrderRemote(_orderDocToLocal(d.id, data), items);
+        // One broken order must not block the rest of the history.
+        try {
+          final itemsSnap = await d.reference.collection('items').get();
+          final items = itemsSnap.docs.map((it) => _orderItemDocToLocal(it.data())).toList();
+          await LocalDb.I.upsertOrderRemote(_orderDocToLocal(d.id, data), items);
+        } catch (_) {}
       }
       if (maxUpd > last) await prefs.setInt('lastPull_orders', maxUpd);
     } catch (_) {}

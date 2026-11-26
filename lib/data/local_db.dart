@@ -354,6 +354,18 @@ class LocalDb {
     }
     final data = Map<String, dynamic>.from(orderRow)..['dirty'] = 0;
     await db.insert('orders', data, conflictAlgorithm: ConflictAlgorithm.replace);
+
+    // Item snapshots (photo, name, rate, qty) are the ORDER HISTORY -
+    // they must survive even when the product was later deleted from
+    // the catalog. The remote copy replaces them, EXCEPT when the remote
+    // has no items while the order row itself says items should exist
+    // (a partial/failed push on another device): then the local history
+    // wins and is kept as is.
+    final localItems = await db.query('order_items', where: 'order_id = ?', whereArgs: [id]);
+    final remoteCount = (orderRow['items_count'] as int? ?? 0);
+    if (itemRows.isEmpty && localItems.isNotEmpty && remoteCount > 0) {
+      return true; // keep the local item snapshots
+    }
     await db.delete('order_items', where: 'order_id = ?', whereArgs: [id]);
     for (final it in itemRows) {
       await db.insert(
@@ -440,6 +452,23 @@ class LocalDb {
     final db = await database;
     final rows = await db.query('tombstones', orderBy: 'deleted_at DESC', limit: 200);
     return rows.map(Tombstone.fromMap).toList();
+  }
+
+  /// Raw snapshots of deleted products (Recently Deleted), keyed by
+  /// product id - used to recover the photo of a product that was deleted
+  /// from the catalog but still appears in an old order.
+  Future<Map<String, Map<String, dynamic>>> productTombstoneSnapshots() async {
+    final db = await database;
+    final rows = await db.query('tombstones', where: "entity_type = 'product'", limit: 200);
+    final out = <String, Map<String, dynamic>>{};
+    for (final r in rows) {
+      final id = (r['entity_id'] ?? '') as String;
+      if (out.containsKey(id)) continue;
+      try {
+        out[id] = Map<String, dynamic>.from(jsonDecode(r['snapshot'] as String) as Map);
+      } catch (_) {}
+    }
+    return out;
   }
 
   /// Restores a tombstoned row: un-deletes it locally and marks it dirty so

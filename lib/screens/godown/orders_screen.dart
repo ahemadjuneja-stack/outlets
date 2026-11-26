@@ -6,13 +6,13 @@ import '../../app_theme.dart';
 import '../../data/sync_service.dart';
 import '../../models.dart';
 import '../../state/orders_provider.dart';
-import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 import 'order_detail_screen.dart';
 
-/// Customer Orders list for shop staff: Date, Customer Name, Shop Name and
-/// City. The filter defaults to "Pending"; completed orders move to
-/// "Done". Tap an order to open the full packing view with product
+/// Customer Orders list for shop staff - SLIM strips: the customer name
+/// big and bold, the date + time below in small text, and a compact
+/// status chip. The filter defaults to "Pending"; completed orders move
+/// to "Done". Tap an order to open the full packing view with product
 /// photos (swipeable), customer notes and per-item stock tools.
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
@@ -96,72 +96,77 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
+  /// Slim strip: ONLY the customer name in a big font with the date and
+  /// time below it in a small font, plus a compact status chip - nothing
+  /// else, so the list scans fast.
   Widget _tile(Order o) {
-    final showPrice = context.watch<SettingsProvider>().showPrice;
-    final date = DateFormat('dd MMM yyyy').format(DateTime.fromMillisecondsSinceEpoch(o.createdAt));
+    final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
+    final when =
+        '${DateFormat('dd MMM yyyy').format(dt)}  •  ${DateFormat('hh:mm a').format(dt)}';
+    final name = o.customerName.isNotEmpty
+        ? o.customerName
+        : (o.shopName.isNotEmpty ? o.shopName : 'Order');
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: AppColors.border, width: 1.2),
       ),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => OrderDetailScreen(orderId: o.id)),
           ),
           child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    Text(date, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.textDim)),
-                    const Spacer(),
-                    StatusChip(packed: o.isPacked),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Text(o.customerName, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 4),
-                Text(
-                  [
-                    if (o.shopName.isNotEmpty) o.shopName,
-                    if (o.city.isNotEmpty) o.city,
-                  ].join('  •  '),
-                  style: const TextStyle(fontSize: 15, color: AppColors.textDim),
-                ),
-                if (o.note.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Row(
+                Expanded(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.sticky_note_2_outlined, size: 17, color: AppColors.accent),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          o.note,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.35),
-                        ),
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        when,
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textDim),
                       ),
                     ],
                   ),
-                ],
-                const SizedBox(height: 8),
-                Text(
-                  showPrice ? '${o.itemsCount} items  •  ${money(o.total)}' : '${o.itemsCount} items',
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.accent),
                 ),
+                const SizedBox(width: 10),
+                _statusChip(o.isPacked),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  /// Compact PENDING / DONE chip for the slim strips.
+  Widget _statusChip(bool packed) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: packed ? AppColors.ok : AppColors.accent,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        packed ? 'DONE' : 'PENDING',
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 0.5,
+          color: packed ? Colors.black : AppColors.onAccent,
         ),
       ),
     );
