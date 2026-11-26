@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../app_theme.dart';
 import '../state/auth_provider.dart';
+import '../widgets/common.dart';
 
 /// Real vendor login (email + password). No demo mode.
 class LoginScreen extends StatefulWidget {
@@ -80,34 +81,10 @@ class _LoginScreenState extends State<LoginScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: 24),
-                Center(
-                  child: Container(
-                    width: 92,
-                    height: 92,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: AppColors.accent, width: 5),
-                    ),
-                    alignment: Alignment.center,
-                    child: const Text(
-                      'O',
-                      style: TextStyle(fontSize: 42, fontWeight: FontWeight.w900, color: AppColors.accent),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                const Text(
-                  'OUTLET',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 32, fontWeight: FontWeight.w900, letterSpacing: 5, color: AppColors.text),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Catalog  •  Godown  •  Orders',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 15, color: AppColors.textDim, letterSpacing: 1),
-                ),
-                const SizedBox(height: 34),
+                // Brand logo (white on transparent - sits perfectly on
+                // the dark theme background).
+                const OutletLogo(height: 120),
+                const SizedBox(height: 26),
                 if (AuthProvider.firebaseInitError != null) ...[
                   Container(
                     padding: const EdgeInsets.all(14),

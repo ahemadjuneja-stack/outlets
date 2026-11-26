@@ -10,11 +10,12 @@ import '../settings_screen.dart';
 import 'product_detail_screen.dart';
 
 /// Catalog tab - Pinterest-style photo grid.
-///   Level 1: Categories      (image tiles with a small name label)
-///   Level 2: Subcategories   (image tiles with a small name label)
-///   Level 3: Products        (pure image tiles, NO name) -> swipe gallery
-/// Customers navigate by photo, but category/subcategory names stay
-/// visible so they know what they are tapping into.
+///   Level 1: Categories      (1:1 square tiles with a name label)
+///   Level 2: Subcategories   (16:9 wide tiles with a name label)
+///   Level 3: Products        (pure image tiles, NO name, natural ratio)
+///     -> swipe gallery
+/// Customers navigate by photo; category/subcategory names stay visible
+/// so they know what they are tapping into.
 class CatalogScreen extends StatefulWidget {
   const CatalogScreen({super.key});
 
@@ -60,7 +61,11 @@ class _CatalogScreenState extends State<CatalogScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        // Brand logo on the catalog home; the current category/
+        // subcategory name once the user is inside a level.
+        title: _categoryId == null
+            ? const OutletLogo(height: 34)
+            : Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
         leading: _categoryId == null
             ? null
             : IconButton(icon: const Icon(Icons.arrow_back), onPressed: _goUp),
@@ -113,6 +118,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         return _ImageTile(
           photoPath: c.photoPath,
           photoBase64: c.photoBase64,
+          aspect: 1.0, // categories are always square
           label: c.name,
           onTap: () => setState(() => _categoryId = c.id),
         );
@@ -138,6 +144,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         return _ImageTile(
           photoPath: s.photoPath,
           photoBase64: s.photoBase64,
+          aspect: 16 / 9, // subcategories are always wide
           label: s.name,
           onTap: () => setState(() => _subcategoryId = s.id),
         );
@@ -212,12 +219,15 @@ class _CatalogScreenState extends State<CatalogScreen> {
 class _ImageTile extends StatelessWidget {
   final String? photoPath;
   final String? photoBase64;
+  /// Fixed tile ratio (1.0 or 16/9); null = natural photo ratio.
+  final double? aspect;
   final String? label;
   final VoidCallback? onTap;
 
   const _ImageTile({
     this.photoPath,
     this.photoBase64,
+    this.aspect,
     this.label,
     this.onTap,
   });
@@ -227,6 +237,7 @@ class _ImageTile extends StatelessWidget {
     final photo = NaturalPhoto(
       photoPath: photoPath,
       photoBase64: photoBase64,
+      fixedAspect: aspect,
       fit: BoxFit.cover,
     );
     return Material(

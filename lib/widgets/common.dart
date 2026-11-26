@@ -501,6 +501,11 @@ class OutOfStockBadge extends StatelessWidget {
 class NaturalPhoto extends StatefulWidget {
   final String? photoPath;
   final String? photoBase64;
+  /// If set, the photo box always uses THIS aspect ratio (width/height)
+  /// and the image is center-cropped to fill it (BoxFit.cover) - no
+  /// measuring needed. Category tiles pass 1.0 (square), subcategory
+  /// tiles 16/9. Leave null for the natural Pinterest ratio.
+  final double? fixedAspect;
   /// Small button placed INSIDE the photo (top-right), e.g. the red
   /// Out of Stock toggle. Its taps do NOT trigger [onTap].
   final Widget? overlay;
@@ -511,6 +516,7 @@ class NaturalPhoto extends StatefulWidget {
     super.key,
     this.photoPath,
     this.photoBase64,
+    this.fixedAspect,
     this.overlay,
     this.onTap,
     this.fit = BoxFit.contain,
@@ -526,12 +532,13 @@ class _NaturalPhotoState extends State<NaturalPhoto> {
   @override
   void initState() {
     super.initState();
-    _measureImage();
+    if (widget.fixedAspect == null) _measureImage();
   }
 
   @override
   void didUpdateWidget(NaturalPhoto old) {
     super.didUpdateWidget(old);
+    if (widget.fixedAspect != null) return;
     if (old.photoPath != widget.photoPath ||
         old.photoBase64 != widget.photoBase64) {
       _aspect = null;
@@ -575,7 +582,7 @@ class _NaturalPhotoState extends State<NaturalPhoto> {
 
   @override
   Widget build(BuildContext context) {
-    final aspect = _aspect ?? 1.0;
+    final aspect = widget.fixedAspect ?? _aspect ?? 1.0;
     return LayoutBuilder(
       builder: (context, cons) {
         final height = cons.maxWidth / aspect;
@@ -590,7 +597,8 @@ class _NaturalPhotoState extends State<NaturalPhoto> {
                 SyncedImage(
                   photoPath: widget.photoPath,
                   photoBase64: widget.photoBase64,
-                  fit: widget.fit,
+                  // Fixed-ratio boxes crop to fill; natural-ratio boxes fit.
+                  fit: widget.fixedAspect != null ? BoxFit.cover : widget.fit,
                 ),
                 if (widget.overlay != null)
                   Positioned(top: 10, right: 10, child: widget.overlay!),
@@ -719,6 +727,26 @@ class _ZoomablePhotoState extends State<ZoomablePhoto>
         onDoubleTap: _onDoubleTap,
         child: widget.child,
       ),
+    );
+  }
+}
+
+/// The OUTLET brand logo (white content, transparent background) - use it
+/// on dark headers: it matches the theme and stays crisp at any height.
+class OutletLogo extends StatelessWidget {
+  final double height;
+  const OutletLogo({super.key, this.height = 34});
+
+  @override
+  Widget build(BuildContext context) {
+    return Image.asset(
+      'assets/logo_white.png',
+      height: height,
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.medium,
+      errorBuilder: (_, __, ___) => const Text('outlet',
+          style: TextStyle(
+              fontSize: 22, fontWeight: FontWeight.w900, color: AppColors.text)),
     );
   }
 }

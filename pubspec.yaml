@@ -1,7 +1,7 @@
 name: outlet
 description: "OUTLET - offline-first catalog, order-taking and godown order-packing app for vendors."
 publish_to: "none"
-version: 1.0.7+11
+version: 1.0.8+12
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -48,3 +48,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo_white.png

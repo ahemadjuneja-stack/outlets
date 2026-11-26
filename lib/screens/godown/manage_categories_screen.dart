@@ -7,11 +7,23 @@ import '../../data/image_store.dart';
 import '../../models.dart';
 import '../../state/catalog_provider.dart';
 import '../../widgets/common.dart';
+import 'thumbnail_crop_screen.dart';
 
 /// ONE place for everything about categories & subcategories:
 /// add (name + thumbnail), rename, replace the thumbnail and delete -
 /// all from the same screen. Tap any row (or its pencil icon) to edit
 /// the name and photo of that category / subcategory.
+///
+/// Thumbnails have FIXED shapes: categories are 1:1 (square),
+/// subcategories are 16:9 (wide). Every photo picked here opens the
+/// cropper first so the vendor can drag/zoom to fit the frame.
+
+/// Category thumb ratio (square).
+const double _catAspect = 1.0;
+/// Subcategory thumb ratio (wide).
+const double _subAspect = 16 / 9;
+
+/// Manages categories and subcategories from one screen.
 class ManageCategoriesScreen extends StatefulWidget {
   const ManageCategoriesScreen({super.key});
 
@@ -196,8 +208,9 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
                     child: SizedBox(
-                      width: 62,
-                      height: 62,
+                      // Subcategory thumbs are wide (16:9).
+                      width: 96,
+                      height: 54,
                       child: SyncedImage(photoPath: s.photoPath, photoBase64: s.photoBase64),
                     ),
                   ),
@@ -243,6 +256,27 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
     );
   }
 
+  /// Picks a photo, opens the crop/adjust screen for the given aspect
+  /// ratio, then imports the cropped result. Returns null if the user
+  /// cancelled anywhere along the way.
+  Future<ImportedPhoto?> _pickThumb(BuildContext ctx, double aspect) async {
+    final picked =
+        await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (picked == null) return null;
+    if (!mounted) return null;
+    final cropped = await Navigator.of(ctx).push<String>(
+      MaterialPageRoute(
+        builder: (_) => ThumbnailCropScreen(
+          sourcePath: picked.path,
+          aspect: aspect,
+          title: aspect == 1.0 ? 'Category Thumbnail (1:1)' : 'Subcategory Thumbnail (16:9)',
+        ),
+      ),
+    );
+    if (cropped == null) return null;
+    return ImageStore.import(cropped, maxEdge: 640, quality: 68);
+  }
+
   // ----------------------------- dialogs --------------------------------
 
   Future<void> _showAddCategoryDialog() async {
@@ -257,35 +291,37 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              GestureDetector(
-                onTap: () async {
-                  final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-                  if (picked != null) {
-                    final imported = await ImageStore.import(picked.path, maxEdge: 640, quality: 68);
-                    setDialog(() => photo = imported);
-                  }
-                },
-                child: Container(
-                  height: 130,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: AppColors.fieldBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.border, width: 1.3),
+              const SizedBox(height: 14),
+              Center(
+                child: GestureDetector(
+                  onTap: () async {
+                    final imported = await _pickThumb(dialogCtx, _catAspect);
+                    if (imported != null) {
+                      setDialog(() => photo = imported);
+                    }
+                  },
+                  child: Container(
+                    height: 132,
+                    width: 132,
+                    decoration: BoxDecoration(
+                      color: AppColors.fieldBg,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.border, width: 1.3),
+                    ),
+                    child: photo == null
+                        ? const Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.add_photo_alternate_outlined, size: 34, color: AppColors.accent),
+                              SizedBox(height: 6),
+                              Text('Thumbnail (1:1)', style: TextStyle(fontSize: 12.5, color: AppColors.textDim)),
+                            ],
+                          )
+                        : ClipRRect(
+                            borderRadius: BorderRadius.circular(13),
+                            child: SyncedImage(photoPath: photo!.relPath, photoBase64: photo!.base64),
+                          ),
                   ),
-                  child: photo == null
-                      ? const Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.add_photo_alternate_outlined, size: 40, color: AppColors.accent),
-                            SizedBox(height: 6),
-                            Text('Thumbnail (optional)', style: TextStyle(fontSize: 14, color: AppColors.textDim)),
-                          ],
-                        )
-                      : ClipRRect(
-                          borderRadius: BorderRadius.circular(13),
-                          child: SyncedImage(photoPath: photo!.relPath, photoBase64: photo!.base64),
-                        ),
                 ),
               ),
               const SizedBox(height: 14),
@@ -356,14 +392,13 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
               const SizedBox(height: 14),
               GestureDetector(
                 onTap: () async {
-                  final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-                  if (picked != null) {
-                    final imported = await ImageStore.import(picked.path, maxEdge: 640, quality: 68);
+                  final imported = await _pickThumb(dialogCtx, _subAspect);
+                  if (imported != null) {
                     setDialog(() => photo = imported);
                   }
                 },
                 child: Container(
-                  height: 130,
+                  height: 96,
                   width: double.infinity,
                   decoration: BoxDecoration(
                     color: AppColors.fieldBg,
@@ -371,12 +406,12 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                     border: Border.all(color: AppColors.border, width: 1.3),
                   ),
                   child: photo == null
-                      ? const Column(
+                      ? const Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.add_photo_alternate_outlined, size: 40, color: AppColors.accent),
-                            SizedBox(height: 6),
-                            Text('Thumbnail (optional)', style: TextStyle(fontSize: 14, color: AppColors.textDim)),
+                            Icon(Icons.add_photo_alternate_outlined, size: 30, color: AppColors.accent),
+                            SizedBox(width: 8),
+                            Text('Thumbnail (16:9)', style: TextStyle(fontSize: 13, color: AppColors.textDim)),
                           ],
                         )
                       : ClipRRect(
@@ -432,15 +467,14 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
             children: [
               GestureDetector(
                 onTap: () async {
-                  final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-                  if (picked != null) {
-                    final imported = await ImageStore.import(picked.path, maxEdge: 640, quality: 68);
+                  final imported = await _pickThumb(dialogCtx, _catAspect);
+                  if (imported != null) {
                     setDialog(() => newPhoto = imported);
                   }
                 },
                 child: Container(
-                  height: 140,
-                  width: double.infinity,
+                  height: 132,
+                  width: 132,
                   decoration: BoxDecoration(
                     color: AppColors.fieldBg,
                     borderRadius: BorderRadius.circular(14),
@@ -504,14 +538,13 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
             children: [
               GestureDetector(
                 onTap: () async {
-                  final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-                  if (picked != null) {
-                    final imported = await ImageStore.import(picked.path, maxEdge: 640, quality: 68);
+                  final imported = await _pickThumb(dialogCtx, _subAspect);
+                  if (imported != null) {
                     setDialog(() => newPhoto = imported);
                   }
                 },
                 child: Container(
-                  height: 140,
+                  height: 96,
                   width: double.infinity,
                   decoration: BoxDecoration(
                     color: AppColors.fieldBg,

@@ -1,0 +1,296 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../../app_theme.dart';
+
+/// Interactive thumbnail cropper.
+///
+/// After picking ANY photo the user lands here: the photo is shown
+/// auto-center-cropped into the required frame (1:1 for categories,
+/// 16:9 for subcategories). The user can drag it up/down/sideways and
+/// pinch to zoom to fine-tune exactly which part stays visible. Save
+/// writes a cropped JPEG to a temp file and pops with its path.
+class ThumbnailCropScreen extends StatefulWidget {
+  final String sourcePath;
+  /// Target ratio width/height (1.0 = square, 16/9 = wide).
+  final double aspect;
+  final String title;
+
+  const ThumbnailCropScreen({
+    super.key,
+    required this.sourcePath,
+    required this.aspect,
+    required this.title,
+  });
+
+  @override
+  State<ThumbnailCropScreen> createState() => _ThumbnailCropScreenState();
+}
+
+class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
+  final TransformationController _ctrl = TransformationController();
+  ui.Image? _img;
+  String? _error;
+  bool _saving = false;
+  double _frameW = 0;
+  double _frameH = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadImage();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadImage() async {
+    try {
+      final bytes = await File(widget.sourcePath).readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      if (mounted) setState(() => _img = frame.image);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not read this image. Pick another one.');
+      }
+    }
+  }
+
+  /// Keep the transformation matrix inside "image always covers the
+  /// frame" bounds: translation must stay within
+  ///   tx in [W(1-s), 0]  and  ty in [H(1-s), 0]
+  /// so no black gaps can remain after the gesture ends.
+  void _clampMatrix() {
+    final m = _ctrl.value;
+    final s = m.storage[0];
+    if (s <= 0 || _frameW <= 0 || _frameH <= 0) return;
+    double tx = m.storage[12];
+    double ty = m.storage[13];
+    final minX = _frameW * (1 - s);
+    final minY = _frameH * (1 - s);
+    if (tx < minX) tx = minX;
+    if (tx > 0) tx = 0;
+    if (ty < minY) ty = minY;
+    if (ty > 0) ty = 0;
+    _ctrl.value = Matrix4.identity()
+      ..setEntry(0, 0, s)
+      ..setEntry(1, 1, s)
+      ..setEntry(0, 3, tx)
+      ..setEntry(1, 3, ty);
+  }
+
+  Future<void> _save() async {
+    final img = _img;
+    if (img == null || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final iw = img.width.toDouble();
+      final ih = img.height.toDouble();
+      // Cover-fit math of the frame child at identity transformation.
+      final cs = (_frameW / iw) > (_frameH / ih) ? _frameW / iw : _frameH / ih;
+      final offX = (_frameW - iw * cs) / 2;
+      final offY = (_frameH - ih * cs) / 2;
+      // Visible region in child (frame) coordinates, then in image pixels.
+      final m = _ctrl.value;
+      final s = m.storage[0] > 0 ? m.storage[0] : 1.0;
+      final tx = m.storage[12];
+      final ty = m.storage[13];
+      double cx0 = -tx / s;
+      double cy0 = -ty / s;
+      double cw = _frameW / s;
+      double ch = _frameH / s;
+      double sx = (cx0 - offX) / cs;
+      double sy = (cy0 - offY) / cs;
+      double sw = cw / cs;
+      double sh = ch / cs;
+      // Clamp to the image bounds.
+      if (sx < 0) {
+        sw += sx;
+        sx = 0;
+      }
+      if (sy < 0) {
+        sh += sy;
+        sy = 0;
+      }
+      if (sx + sw > iw) sw = iw - sx;
+      if (sy + sh > ih) sh = ih - sy;
+      if (sw < 1 || sh < 1) throw StateError('crop too small');
+
+      // Output size: exact target aspect, capped at 960px wide (crisp,
+      // but small enough for fast sync).
+      final ratio = widget.aspect;
+      var outW = 960;
+      var outH = (outW / ratio).round();
+      if (sw < outW) {
+        outW = sw.round();
+        outH = (outW / ratio).round();
+      }
+      if (outW < 1 || outH < 1) throw StateError('output too small');
+
+      // Render the crop to a new image.
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      final paint = ui.Paint()
+        ..filterQuality = ui.FilterQuality.high
+        ..isAntiAlias = true;
+      canvas.drawImageRect(
+        img,
+        ui.Rect.fromLTWH(sx, sy, sw, sh),
+        ui.Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+        paint,
+      );
+      final picture = recorder.endRecording();
+      final rendered = await picture.toImage(outW, outH);
+      final data = await rendered.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) throw StateError('render failed');
+      Uint8List bytes = data.buffer.asUint8List();
+
+      // Compress to a light JPEG (same pipeline as other photos).
+      try {
+        final jpg = await FlutterImageCompress.compressWithList(
+          bytes,
+          minWidth: outW,
+          minHeight: outH,
+          quality: 80,
+          format: CompressFormat.jpeg,
+        );
+        if (jpg.isNotEmpty) bytes = jpg;
+      } catch (_) {
+        // Keep the PNG if compression is unavailable.
+      }
+
+      final tmp = await getTemporaryDirectory();
+      final out = p.join(tmp.path,
+          'crop_${DateTime.now().millisecondsSinceEpoch}.jpg');
+      await File(out).writeAsBytes(bytes, flush: true);
+      if (mounted) Navigator.of(context).pop(out);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = 'Crop failed, please try again.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.of(context).pop(null),
+            child: const Text('Cancel'),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton(
+              onPressed: (_img == null || _saving) ? null : _save,
+              child: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Save'),
+            ),
+          ),
+        ],
+      ),
+      body: _error != null && _img == null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(26),
+                child: Text(_error!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: AppColors.danger)),
+              ),
+            )
+          : _img == null
+              ? const Center(child: CircularProgressIndicator())
+              : Column(
+                  children: [
+                    Expanded(
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(18),
+                          child: LayoutBuilder(
+                            builder: (context, cons) {
+                              var fw = cons.maxWidth;
+                              var fh = fw / widget.aspect;
+                              if (fh > cons.maxHeight) {
+                                fh = cons.maxHeight;
+                                fw = fh * widget.aspect;
+                              }
+                              _frameW = fw;
+                              _frameH = fh;
+                              return SizedBox(
+                                width: fw,
+                                height: fh,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: InteractiveViewer(
+                                    transformationController: _ctrl,
+                                    minScale: 1.0,
+                                    maxScale: 4.0,
+                                    boundaryMargin:
+                                        const EdgeInsets.all(double.infinity),
+                                    onInteractionEnd: (_) => _clampMatrix(),
+                                    child: Image.file(
+                                      File(widget.sourcePath),
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_error != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: Text(_error!,
+                            style: const TextStyle(color: AppColors.danger)),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.pan_tool_alt_outlined,
+                              size: 18, color: AppColors.textDim),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              'Drag the photo to adjust, pinch to zoom - '
+                              'the frame keeps the ${widget.aspect == 1.0 ? '1:1' : '16:9'} shape',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  fontSize: 13.5, color: AppColors.textDim),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+    );
+  }
+}
