@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -731,26 +732,103 @@ class _ZoomablePhotoState extends State<ZoomablePhoto>
   }
 }
 
-/// The OUTLET brand wordmark (white "OUT" + gold "LET", transparent
-/// background) - drawn from a tight-cropped PNG so the letters render
-/// large and crisp on dark headers, matching the app theme.
-class OutletLogo extends StatelessWidget {
+/// The OUTLET brand wordmark - "OUT" (white) + "LET" (gold) rendered as
+/// TEXT in ONE straight horizontal line (like the app icon, but laid out
+/// sideways instead of stacked). Every letter is animated:
+///   1. staggered slide-up + fade entrance, then
+///   2. an endless gentle wave (each letter bobs slightly out of phase),
+///   3. with a soft golden shimmer sweeping across the whole wordmark.
+class OutletLogo extends StatefulWidget {
   final double height;
-  const OutletLogo({super.key, this.height = 40});
+  const OutletLogo({super.key, this.height = 30});
+
+  @override
+  State<OutletLogo> createState() => _OutletLogoState();
+}
+
+class _OutletLogoState extends State<OutletLogo>
+    with TickerProviderStateMixin {
+  late final AnimationController _intro = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1500),
+  )..forward();
+  late final AnimationController _wave = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2600),
+  )..repeat();
+
+  static const List<String> _letters = ['O', 'U', 'T', 'L', 'E', 'T'];
+  static const int _goldFrom = 3; // letters[3..5] ("LET") are gold
+
+  @override
+  void dispose() {
+    _intro.dispose();
+    _wave.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: height,
-      child: FittedBox(
-        fit: BoxFit.contain,
-        alignment: Alignment.centerLeft,
-        child: Image.asset(
-          'assets/logo_white.png',
-          filterQuality: FilterQuality.medium,
-          errorBuilder: (_, __, ___) => const Text('outlet',
-              style: TextStyle(
-                  fontSize: 22, fontWeight: FontWeight.w900, color: AppColors.text)),
+    final h = widget.height;
+    final fontSize = h * 0.82;
+    const letterSpacing = 0.5;
+
+    return AnimatedBuilder(
+      animation: Listenable.merge([_intro, _wave]),
+      builder: (context, _) {
+        final introMs = _intro.value * 1500;
+        final waveT = _wave.value;
+        // Shimmer band position: sweeps left -> right once per wave cycle.
+        final sweep = waveT * 2.4 - 0.7;
+
+        return ShaderMask(
+          blendMode: BlendMode.srcATop,
+          shaderCallback: (bounds) => LinearGradient(
+            begin: Alignment(sweep - 0.35, 0),
+            end: Alignment(sweep + 0.35, 0),
+            colors: const [
+              Color(0x00F5B942),
+              Color(0x66F5B942),
+              Color(0xCCFFF3D6),
+              Color(0x66F5B942),
+              Color(0x00F5B942),
+            ],
+            stops: const [0.0, 0.35, 0.5, 0.65, 1.0],
+          ).createShader(bounds),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (var i = 0; i < _letters.length; i++) _letter(i, fontSize, letterSpacing, introMs, waveT, h),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _letter(int i, double fontSize, double letterSpacing,
+      double introMs, double waveT, double h) {
+    // Staggered entrance: each letter starts 130ms after the previous one.
+    final p = ((introMs - i * 130) / 450).clamp(0.0, 1.0);
+    final eased = Curves.easeOutCubic.transform(p);
+    // Endless gentle wave: every letter bobs slightly, out of phase.
+    final bob = math.sin(2 * math.pi * waveT - i * 0.55) * h * 0.055;
+    final dy = (1 - eased) * h * 0.6 + bob;
+
+    return Opacity(
+      opacity: eased,
+      child: Transform.translate(
+        offset: Offset(0, dy),
+        child: Text(
+          _letters[i],
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w900,
+            letterSpacing: letterSpacing,
+            color: i >= _goldFrom ? AppColors.accent : AppColors.text,
+            height: 1.0,
+          ),
         ),
       ),
     );

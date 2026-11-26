@@ -73,10 +73,10 @@ class AppTheme {
         backgroundColor: AppColors.surface,
         surfaceTintColor: Colors.transparent,
         indicatorColor: AppColors.accent,
-        height: 76,
-        iconTheme: WidgetStatePropertyAll(IconThemeData(color: AppColors.textDim, size: 30)),
+        height: 62,
+        iconTheme: WidgetStatePropertyAll(IconThemeData(color: AppColors.textDim, size: 23)),
         labelTextStyle: WidgetStatePropertyAll(
-          TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.text),
+          TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.text),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
