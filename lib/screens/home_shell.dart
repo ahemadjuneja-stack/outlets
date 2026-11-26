@@ -47,8 +47,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     // internet a few seconds after the app opens, and a single early
     // check would silently fail then wait 12 minutes - that's why the
     // user had to check manually. These retries close that gap.
-    Timer(const Duration(seconds: 25), (_) => _otaCheck());
-    Timer(const Duration(seconds: 90), (_) => _otaCheck());
+    // (Note: one-shot Timer callbacks take NO parameter.)
+    Timer(const Duration(seconds: 25), _otaCheck);
+    Timer(const Duration(seconds: 90), _otaCheck);
   }
 
   @override

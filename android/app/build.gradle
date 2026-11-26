@@ -49,13 +49,25 @@ android {
     signingConfigs {
         release {
             // Uses a real release keystore when android/key.properties exists
-            // (GitHub Actions writes it from repository secrets).
+            // (committed in this repo - GitHub Actions uses it directly).
             // Otherwise falls back to debug signing so the APK still installs.
             if (keystorePropertiesFile.exists()) {
                 keyAlias = keystoreProperties['keyAlias']
                 keyPassword = keystoreProperties['keyPassword']
-                storeFile = file(keystoreProperties['storeFile'])
                 storePassword = keystoreProperties['storePassword']
+                // storeFile is resolved relative to THIS script's project
+                // dir (android/app), so "outlet-release.jks" means
+                // android/app/outlet-release.jks. A fallback also tries
+                // the android/ root path so both conventions work.
+                def storePath = keystoreProperties['storeFile'] as String
+                def store = file(storePath)
+                if (!store.exists() && file("app/" + storePath).exists()) {
+                    store = file("app/" + storePath)
+                }
+                if (!store.exists() && rootProject.file(storePath).exists()) {
+                    store = rootProject.file(storePath)
+                }
+                storeFile = store
             }
         }
     }
