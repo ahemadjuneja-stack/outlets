@@ -9,6 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
+import 'crash_reporter.dart';
+import 'remote_config_service.dart';
 
 class AppUpdate {
   final int versionCode;
@@ -56,6 +58,27 @@ class UpdateService {
       '$docsPath/updates/outlet-${u.versionCode}.apk';
 
   static Future<AppUpdate?> fetchLatest({bool forceRefresh = false}) async {
+    // 0) Remote Config override - the ADMIN can force an update instantly
+    //    from the Firebase console (latestVersionCode + apkDownloadUrl +
+    //    updateRequired) without waiting for a CI release.
+    try {
+      final rc = RemoteConfigService.I;
+      if (forceRefresh) {
+        await rc.refresh(force: true);
+      }
+      final code = rc.latestVersionCode;
+      final url = rc.apkDownloadUrl;
+      if (code > 0 && url.isNotEmpty) {
+        return AppUpdate(
+          versionCode: code,
+          versionName: 'v$code',
+          apkUrl: url,
+          forceUpdate: rc.updateRequired,
+          releaseNotes: rc.releaseNotes,
+        );
+      }
+    } catch (_) {}
+
     // 1) GitHub Releases - the automatic path (CI creates a release on
     //    every push to main, so this is always current).
     try {
@@ -191,7 +214,8 @@ Future<void> backgroundUpdateCheck(BuildContext context, {bool forceRefresh = fa
   if (UpdateService._busy) return;
   UpdateService._busy = true;
   try {
-    final update = await UpdateService.hasNewer(forceRefresh: forceRefresh);
+    final update = await CrashReporter.guard('ota',
+        () async => await UpdateService.hasNewer(forceRefresh: forceRefresh));
     if (update == null) return;
     await UpdateService.preDownload(update); // silent, ignore failures
     if (!context.mounted) return;
