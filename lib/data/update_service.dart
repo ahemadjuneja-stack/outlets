@@ -31,12 +31,15 @@ class AppUpdate {
 /// In-App OTA update - fully automatic, no manual step anywhere.
 ///
 /// Pipeline: `git push` -> GitHub Actions builds the APK -> GitHub Release
-/// -> this service checks the GitHub Releases API and the app updates
-/// itself in place (data, orders and photos are never touched).
+/// (private) + CI mirrors the APK to the PUBLIC `outlet-updates` repo
+/// -> this service checks the mirror's public Releases API and the app
+/// updates itself in place (data, orders and photos are never touched).
 ///
 /// Sources (in order):
-///   1. GitHub Releases API (automatic - CI publishes on every push)
-///      https://api.github.com/repos/ahemadjuneja-stack/outlets/releases/latest
+///   1. GitHub Releases API of the PUBLIC mirror repo (automatic - CI
+///      mirrors every release; the app has no token, so the source repo
+///      can stay private)
+///      https://api.github.com/repos/ahemadjuneja-stack/outlet-updates/releases/latest
 ///   2. Firestore `app_config/version` (manual fallback)
 ///
 /// Checks happen automatically: on app start, every ~12 minutes while the
@@ -44,15 +47,17 @@ class AppUpdate {
 /// (Blinkit/WhatsApp-style silent delivery). The APK is pre-downloaded
 /// quietly in the background, so the user usually just taps Install.
 class UpdateService {
+  /// PUBLIC mirror repo - releases of a PRIVATE repo need authentication,
+  /// which the app does not have. CI copies every APK here automatically.
   static const String _ghLatest =
-      'https://api.github.com/repos/ahemadjuneja-stack/outlets/releases/latest';
+      'https://api.github.com/repos/ahemadjuneja-stack/outlet-updates/releases/latest';
 
   /// Guards so we never stack two update dialogs / two downloads.
   static bool _busy = false;
 
   /// ETag cache: 304 responses cost nothing against GitHub's rate limit,
   // so the frequent automatic checks are essentially free.
-  static const String _kEtag = 'ota_github_etag';
+  static const String _kEtag = 'ota_github_etag_v2';
 
   static String _apkPath(String docsPath, AppUpdate u) =>
       '$docsPath/updates/outlet-${u.versionCode}.apk';
