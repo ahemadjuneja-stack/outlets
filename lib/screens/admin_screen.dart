@@ -133,7 +133,7 @@ class _AdminScreenState extends State<AdminScreen> {
             child: RefreshIndicator(
               onRefresh: _load,
               child: _loading
-                  ? const ListView(children: [
+                  ? ListView(children: const [
                       SizedBox(height: 120),
                       Center(
                           child: CircularProgressIndicator(
