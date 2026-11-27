@@ -128,30 +128,37 @@ jobs:
 
       - name: Mirror APK to public OTA repo (outlet-updates)
         # The source repo is PRIVATE, so its releases are invisible to the
-        # app (unauthenticated API calls get 404). CI copies the APK to the
-        # PUBLIC ahemadjuneja-stack/outlet-updates repo; the app checks that
-        # mirror for updates. Needs the MIRROR_TOKEN secret (fine-grained
-        # PAT with Contents read/write on outlet-updates only).
+        # app (unauthenticated API calls get 404). CI pushes the APK as a
+        # git tag to the PUBLIC ahemadjuneja-stack/outlet-updates repo;
+        # that repo's own "Publish OTA release" workflow turns the tag
+        # into a public GitHub Release, which is what the app checks.
+        # Auth = deploy key (MIRROR_SSH_KEY secret) - no PAT needed.
         env:
-          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
-          MIRROR_REPO: ahemadjuneja-stack/outlet-updates
+          MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::MIRROR_TOKEN secret is not set - APK NOT mirrored."
+          if [ -z "$MIRROR_SSH_KEY" ]; then
+            echo "::warning::MIRROR_SSH_KEY secret is not set - APK NOT mirrored."
             echo "::warning::The in-app OTA cannot see this release until the"
-            echo "::warning::mirror exists. Add MIRROR_TOKEN (see SETUP notes), then"
-            echo "::warning::run the 'Mirror OTA release' workflow for this tag."
+            echo "::warning::mirror exists. Add the MIRROR_SSH_KEY secret (the"
+            echo "::warning::deploy-key PRIVATE key of outlet-updates), then run"
+            echo "::warning::the 'Mirror OTA release' workflow for this tag."
             exit 0
           fi
           TAG="v${{ steps.ver.outputs.version }}-build${{ steps.ver.outputs.build }}"
-          # Idempotent re-runs: drop a stale mirror release/tag first.
-          gh release delete "$TAG" --repo "$MIRROR_REPO" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" build/app/outputs/flutter-apk/app-release.apk \
-            --repo "$MIRROR_REPO" \
-            --title "OUTLET v${{ steps.ver.outputs.version }} (build ${{ steps.ver.outputs.build }})" \
-            --notes "OUTLET v${{ steps.ver.outputs.version }} - build number ${{ steps.ver.outputs.build }}
-
-          Automatic OTA: the app checks this release by itself (on start,
-          every ~12 minutes and on app resume) and pre-downloads the APK.
-          Users just tap Install - data and photos are kept."
-          echo "Mirrored $TAG to $MIRROR_REPO"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$MIRROR_SSH_KEY" > ~/.ssh/mirror_key
+          chmod 600 ~/.ssh/mirror_key
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          rm -rf "$RUNNER_TEMP/mirror" && mkdir -p "$RUNNER_TEMP/mirror"
+          cd "$RUNNER_TEMP/mirror"
+          git init -q
+          git config user.name "outlets-ci"
+          git config user.email "outlets-bot@users.noreply.github.com"
+          cp "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk/app-release.apk" .
+          git add app-release.apk
+          git commit -qm "$TAG OTA"
+          git tag "$TAG"
+          git remote add origin git@github.com:ahemadjuneja-stack/outlet-updates.git
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/mirror_key -o IdentitiesOnly=yes" \
+            git push -q origin "refs/tags/$TAG" --force
+          echo "Mirrored $TAG to outlet-updates (its workflow publishes the release)."
