@@ -1,0 +1,58 @@
+name: Mirror OTA release
+
+# Manually copy (or re-copy) a release APK from this private repo to the
+# PUBLIC ahemadjuneja-stack/outlet-updates repo, where the app looks for
+# updates. Run it from the Actions tab after adding the MIRROR_TOKEN
+# secret, or whenever a mirror upload failed and needs a retry.
+#
+# Required secret (in THIS repo): MIRROR_TOKEN = fine-grained PAT with
+# "Contents: Read and write" permission on ahemadjuneja-stack/outlet-updates.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to mirror (empty = latest release)'
+        required: false
+        default: ''
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mirror release to outlet-updates
+        env:
+          MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+          SRC_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE: ahemadjuneja-stack/outlets
+          MIRROR: ahemadjuneja-stack/outlet-updates
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MIRROR_TOKEN" ]; then
+            echo "::error::MIRROR_TOKEN secret is not set in this repo."
+            echo "::error::Create a fine-grained PAT (Contents: Read+write on"
+            echo "::error::outlet-updates) and add it as the MIRROR_TOKEN secret."
+            exit 1
+          fi
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ]; then
+            TAG="$(GH_TOKEN="$SRC_TOKEN" gh release list --repo "$SOURCE" \
+              --limit 1 --json tagName -q '.[0].tagName')"
+          fi
+          echo "Mirroring $TAG from $SOURCE to $MIRROR ..."
+          mkdir -p /tmp/apk
+          GH_TOKEN="$SRC_TOKEN" gh release download "$TAG" --repo "$SOURCE" \
+            --pattern '*.apk' --dir /tmp/apk --clobber
+          GH_TOKEN="$SRC_TOKEN" gh release view "$TAG" --repo "$SOURCE" \
+            --json name -q '.name' > /tmp/title.txt
+          GH_TOKEN="$SRC_TOKEN" gh release view "$TAG" --repo "$SOURCE" \
+            --json notes -q '.notes' > /tmp/notes.txt
+          # Idempotent re-runs: drop a stale mirror release/tag first.
+          GH_TOKEN="$MIRROR_TOKEN" gh release delete "$TAG" --repo "$MIRROR" \
+            --yes --cleanup-tag 2>/dev/null || true
+          GH_TOKEN="$MIRROR_TOKEN" gh release create "$TAG" /tmp/apk/*.apk \
+            --repo "$MIRROR" \
+            --title "$(cat /tmp/title.txt)" \
+            --notes-file /tmp/notes.txt
+          echo "Done. Public OTA release: https://github.com/$MIRROR/releases/tag/$TAG"
