@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Native splash: deep navy + the brand cloud, shown before Flutter boots. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/launch_bg" />
+    <item>
+        <bitmap
+            android:src="@drawable-nodpi/splash_cloud"
+            android:gravity="center"
+            android:tileMode="disabled" />
+    </item>
 </layer-list>

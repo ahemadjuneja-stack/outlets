@@ -2,10 +2,22 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Each vendor only touches its own subtree (same account on all devices).
+    // Admin emails allowed to manage every vendor from the in-app
+    // Admin Console. Keep this list in sync with the Remote Config key
+    // `admin_emails` (the app checks that list before showing the
+    // console; these rules let the reads/writes through).
+    function isAdmin() {
+      return request.auth != null
+          && request.auth.token.email in ['ahemadjuneja@gmail.com'];
+    }
+
+    // Each vendor only touches its own subtree (same account on all
+    // devices). Admins can read/manage every vendor's account and
+    // device list from the Admin Console.
     match /vendors/{vendorId}/{document=**} {
       allow read, write: if request.auth != null
                          && request.auth.uid == vendorId;
+      allow read, write: if isAdmin();
     }
 
     // App-wide OTA update config - read-only for logged-in users.

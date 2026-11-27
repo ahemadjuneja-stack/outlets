@@ -81,10 +81,10 @@ class _LoginScreenState extends State<LoginScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: 24),
-                // Brand wordmark (white + gold on transparent - sits
-                // perfectly on the dark theme background). Auto-scales
-                // so the wide wordmark never overflows small screens.
-                const OutletLogo(height: 64),
+                // Brand lockup: animated cloud + "outlet" wordmark
+                // (white + ice blue on transparent - sits perfectly on
+                // the dark theme background).
+                const BrandMark(height: 46),
                 const SizedBox(height: 26),
                 if (AuthProvider.firebaseInitError != null) ...[
                   Container(

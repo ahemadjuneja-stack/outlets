@@ -843,3 +843,80 @@ class _OutletLogoState extends State<OutletLogo>
     );
   }
 }
+
+/// The brand CLOUD, extracted from the official app icon as a transparent
+/// PNG (white cloud + soft ice-blue overlay). It drifts and breathes
+/// gently - a calm "floating in the sky" motion, never distracting.
+class AnimatedCloud extends StatefulWidget {
+  /// Visual height of the cloud. The cloud artwork is wide (~1.84:1),
+  /// so width = height * 1.84.
+  final double height;
+  const AnimatedCloud({super.key, this.height = 30});
+
+  @override
+  State<AnimatedCloud> createState() => _AnimatedCloudState();
+}
+
+class _AnimatedCloudState extends State<AnimatedCloud>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _float = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 3600),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _float.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final h = widget.height;
+    return AnimatedBuilder(
+      animation: _float,
+      builder: (context, _) {
+        final t = _float.value;
+        // Gentle vertical bob + a slight horizontal drift, out of phase,
+        // plus a very subtle "breathing" scale.
+        final bob = math.sin(2 * math.pi * t) * h * 0.045;
+        final drift = math.sin(2 * math.pi * t + math.pi / 3) * h * 0.028;
+        final breathe = 1.0 + math.sin(2 * math.pi * t + math.pi / 2) * 0.018;
+        return Transform.translate(
+          offset: Offset(drift, bob),
+          child: Transform.scale(
+            scale: breathe,
+            child: Image.asset(
+              'assets/cloud_logo.png',
+              height: h,
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.medium,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Full brand lockup for headers: the animated cloud on the LEFT + the
+/// animated "outlet" wordmark on the RIGHT - medium size, balanced so it
+/// reads clearly without shouting. Used on the catalog home, godown,
+/// login and admin screens.
+class BrandMark extends StatelessWidget {
+  final double height;
+  const BrandMark({super.key, this.height = 30});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        AnimatedCloud(height: height * 0.90),
+        SizedBox(width: height * 0.24),
+        OutletLogo(height: height),
+      ],
+    );
+  }
+}

@@ -1,7 +1,7 @@
 name: outlet
 description: "OUTLET - offline-first catalog, order-taking and godown order-packing app for vendors."
 publish_to: "none"
-version: 1.0.15+19
+version: 1.0.16+20
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -54,6 +54,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/logo_white.png
+    - assets/cloud_logo.png
 
   # Brand wordmark font: thick, modern, rounded geometric sans.
   fonts:
