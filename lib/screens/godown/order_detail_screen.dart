@@ -145,7 +145,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   /// The variant label of an item (new orders use `variant`, very old
   /// orders used `size`).
   String _labelOf(OrderItem it) => it.variant.isNotEmpty ? it.variant : it.size;
-
   @override
   Widget build(BuildContext context) {
     final o = _current();
@@ -170,7 +169,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           else if (_items!.isEmpty)
             const EmptyState(icon: Icons.image_outlined, title: 'No items in this order')
           else
-            ..._items!.map((it) => _itemCard(it)),
+            ..._groupedItemCards(_items!),
           const SizedBox(height: 16),
           _totalCard(o),
           const SizedBox(height: 18),
@@ -261,6 +260,18 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     );
   }
 
+  /// ONE photo card per PRODUCT, no matter how many variants were
+  /// ordered: the image appears once (a product with 10 variants shows
+  /// ONE photo, not 10), and every ordered variant is listed inside the
+  /// card with its own qty, stock toggle and remove button.
+  List<Widget> _groupedItemCards(List<OrderItem> items) {
+    final groups = <String, List<OrderItem>>{};
+    for (final it in items) {
+      groups.putIfAbsent(it.productId.isEmpty ? 'no-id-${it.name}' : it.productId, () => []).add(it);
+    }
+    return [for (final g in groups.values) _itemCard(g)];
+  }
+
   /// All variant labels of a product (sizes + variants merged, unique).
   List<String> _labelsOfProduct(Product? p) {
     if (p == null) return const [];
@@ -272,19 +283,20 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     return labels;
   }
 
-  Widget _itemCard(OrderItem it) {
+  Widget _itemCard(List<OrderItem> group) {
     final showPrice = context.watch<SettingsProvider>().showPrice;
     final catalog = context.watch<CatalogProvider>();
-    final label = _labelOf(it);
+    final first = group.first;
     // The live product (null if it was deleted later - the order then
     // shows the item snapshot with an OUT OF STOCK label).
-    final product = it.productId.isEmpty ? null : catalog.productById(it.productId);
+    final product = first.productId.isEmpty ? null : catalog.productById(first.productId);
     final productGone = product == null;
     final wholeOut = product != null && product.stockOut;
     // SINGLE-VARIANT product: the red button hides/restores the WHOLE
-    // image from the catalog. MULTI-VARIANT: only this variant's badge.
+    // image from the catalog. MULTI-VARIANT: only that variant's badge.
     final productLabels = _labelsOfProduct(product);
     final singleVariant = productLabels.length <= 1;
+    final totalQty = group.fold<int>(0, (a, i) => a + i.qty);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -297,82 +309,101 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Photo at its NATURAL aspect ratio (Pinterest style - any
-          // ratio fits) with the red stock chip INSIDE the photo.
-          // Deleted products (or fully out-of-stock products without a
-          // variant label) get a solid OUT OF STOCK label. Tap (outside
-          // the chip) opens the full-screen viewer.
+          // ONE photo per product (natural ratio). Only whole-product
+          // states show an overlay badge; per-variant stock lives in the
+          // variant rows below. Tap opens the full-screen viewer.
           NaturalPhoto(
-            photoPath: _photoPaths[it.dbId],
-            photoBase64: it.photoBase64,
-            onTap: () => _openViewer(it),
-            overlay: productGone || (wholeOut && label.isEmpty)
-                ? _goneStockBadge()
-                : label.isNotEmpty
-                    ? _stockChip(
-                        product: product,
-                        label: label,
-                        isOut: wholeOut ||
-                            (label.isNotEmpty && product!.variantStockOut(label)),
-                        alreadyWholeOut: wholeOut,
-                        singleVariant: singleVariant,
-                      )
-                    : null,
+            photoPath: _photoPaths[first.dbId],
+            photoBase64: first.photoBase64,
+            onTap: () => _openViewer(first),
+            overlay: productGone || (wholeOut && singleVariant) ? _goneStockBadge() : null,
           ),
-          // The same comfortable customer-size box: big, clear text of
-          // what the customer ordered.
+          // Product header: name + total qty of all its variants.
           Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.fromLTRB(14, 13, 14, 0),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        (label.isNotEmpty) ? '${it.name}  •  $label' : it.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 19.5, fontWeight: FontWeight.w800),
-                      ),
-                      if (productGone) ...[
-                        const SizedBox(height: 5),
-                        const Text(
-                          'OUT OF STOCK - no longer in the catalog',
-                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.danger),
-                        ),
-                      ],
-                      const SizedBox(height: 6),
-                      Text(
-                        showPrice
-                            ? '${money(it.rate)}  x  ${it.qty}'
-                            : 'Qty  x  ${it.qty}',
-                        style: TextStyle(
-                          fontSize: 17.5,
-                          fontWeight: FontWeight.w800,
-                          color: showPrice ? AppColors.accent : AppColors.text,
-                        ),
-                      ),
-                      if (showPrice) ...[
-                        const SizedBox(height: 3),
-                        Text(
-                          'Total  ${money(it.rate * it.qty)}',
-                          style: const TextStyle(fontSize: 15.5, color: AppColors.textDim),
-                        ),
-                      ],
-                    ],
+                  child: Text(
+                    first.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 19.5, fontWeight: FontWeight.w800),
                   ),
                 ),
-                if (it.dbId != null)
-                  IconButton(
-                    tooltip: 'Remove this item',
-                    icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 28),
-                    onPressed: () => _deleteItem(it),
-                  ),
+                const SizedBox(width: 8),
+                Text(
+                  'Qty x $totalQty',
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.accent),
+                ),
               ],
             ),
           ),
+          if (productGone)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 5, 14, 0),
+              child: const Text(
+                'OUT OF STOCK - no longer in the catalog',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.danger),
+              ),
+            ),
+          // One row per ordered variant ("tap into the photo" detail
+          // level): label, qty, price, stock toggle and remove.
+          for (final it in group)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 9, 8, 11),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                _labelOf(it).isNotEmpty ? _labelOf(it) : 'Item',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              showPrice
+                                  ? '${money(it.rate)}  x  ${it.qty}'
+                                  : 'Qty x ${it.qty}',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                color: showPrice ? AppColors.accent : AppColors.text,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        if (product != null && (_labelOf(it).isNotEmpty || singleVariant))
+                          _stockChip(
+                            product: product,
+                            label: _labelOf(it),
+                            isOut: wholeOut ||
+                                (_labelOf(it).isNotEmpty && product!.variantStockOut(_labelOf(it))),
+                            alreadyWholeOut: wholeOut,
+                            singleVariant: singleVariant,
+                            compact: true,
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (it.dbId != null)
+                    IconButton(
+                      tooltip: 'Remove this item',
+                      icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 26),
+                      onPressed: () => _deleteItem(it),
+                    ),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -414,6 +445,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     required bool isOut,
     required bool alreadyWholeOut,
     bool singleVariant = false,
+    bool compact = false,
   }) {
     final enabled = product != null && !alreadyWholeOut;
     return Opacity(

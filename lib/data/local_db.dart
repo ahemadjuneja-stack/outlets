@@ -520,6 +520,22 @@ class LocalDb {
     await db.delete('tombstones');
   }
 
+  /// Vendor isolation on shared phones: wipes EVERYTHING (catalog,
+  /// orders, cart, tombstones) plus the stored photo files. Called when
+  /// a different vendor email signs in on this phone, so one vendor can
+  /// never see another vendor's data or images.
+  Future<void> wipeAll() async {
+    final db = await database;
+    await db.delete('categories');
+    await db.delete('subcategories');
+    await db.delete('products');
+    await db.delete('cart_items');
+    await db.delete('orders');
+    await db.delete('order_items');
+    await db.delete('tombstones');
+    await ImageStore.clearAll();
+  }
+
   /// Tombstones older than 30 days are dropped (and their private image
   /// files are cleaned up) so storage does not grow forever.
   Future<void> purgeOldTombstones() async {

@@ -738,12 +738,12 @@ class _ZoomablePhotoState extends State<ZoomablePhoto>
 }
 
 /// The OUTLET brand wordmark - a clean, bold, rounded geometric LOWERCASE
-/// "outlet" ("out" white + "let" gold) in one straight horizontal line,
+/// "outlet" ("out" white + "let" accent) in one straight horizontal line,
 /// like the app icon laid out sideways. No tagline. Every letter is
 /// animated:
 ///   1. staggered slide-up + fade entrance, then
 ///   2. an endless gentle wave (each letter bobs slightly out of phase),
-///   3. with a soft golden shimmer sweeping across the whole wordmark.
+///   3. with a soft shimmer sweeping across the whole wordmark.
 class OutletLogo extends StatefulWidget {
   final double height;
   const OutletLogo({super.key, this.height = 30});
@@ -763,9 +763,9 @@ class _OutletLogoState extends State<OutletLogo>
     duration: const Duration(milliseconds: 2600),
   )..repeat();
 
-  // Lowercase rounded wordmark: "out" (white) + "let" (gold).
+  // Lowercase rounded wordmark: "out" (white) + "let" (accent).
   static const List<String> _letters = ['o', 'u', 't', 'l', 'e', 't'];
-  static const int _goldFrom = 3; // letters[3..5] ("let") are gold
+  static const int _goldFrom = 3; // letters[3..5] ("let") use the accent
 
   @override
   void dispose() {
@@ -794,11 +794,11 @@ class _OutletLogoState extends State<OutletLogo>
             begin: Alignment(sweep - 0.35, 0),
             end: Alignment(sweep + 0.35, 0),
             colors: const [
-              Color(0x00F5B942),
-              Color(0x66F5B942),
-              Color(0xCCFFF3D6),
-              Color(0x66F5B942),
-              Color(0x00F5B942),
+              Color(0x009CC2F5),
+              Color(0x669CC2F5),
+              Color(0xCCFFFFFF),
+              Color(0x669CC2F5),
+              Color(0x009CC2F5),
             ],
             stops: const [0.0, 0.35, 0.5, 0.65, 1.0],
           ).createShader(bounds),

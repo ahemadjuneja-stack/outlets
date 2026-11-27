@@ -158,9 +158,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       return const _DeviceLimitView();
     }
     // Remote feature flags - react instantly when the admin changes them
-    // (no app update needed). Combined with the local Godown setting.
+    // (no app update needed). Combined with the LOCAL settings: the
+    // Orders tab needs the local "Show Orders" toggle ON too, and the
+    // Godown tab needs the local "Show Godown" toggle ON.
     final rc = context.watch<RemoteConfigService>();
-    final showOrders = rc.ordersTabEnabled;
+    final showOrders =
+        context.watch<SettingsProvider>().showOrders && rc.ordersTabEnabled;
     final showGodown = context.watch<SettingsProvider>().showGodown && rc.godownEnabled;
 
     // Build the visible tab list from the flags.

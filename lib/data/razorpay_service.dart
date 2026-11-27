@@ -64,7 +64,7 @@ class RazorpayService {
       'subscription_id': kSubscriptionId, // subscription flow
       'name': 'OUTLET',
       'description': 'OUTLET subscription (30 days)',
-      'theme': {'color': '#F5B942'},
+      'theme': {'color': '#9CC2F5'},
       'prefill': {'email': '', 'contact': ''},
     };
     try {

@@ -9,11 +9,14 @@ import '../../state/orders_provider.dart';
 import '../../widgets/common.dart';
 import 'order_detail_screen.dart';
 
-/// Customer Orders list for shop staff - SLIM strips: the customer name
-/// big and bold, the date + time below in small text, and a compact
-/// status chip. The filter defaults to "Pending"; completed orders move
-/// to "Done". Tap an order to open the full packing view with product
-/// photos (swipeable), customer notes and per-item stock tools.
+/// Customer Orders list for shop staff - SLIM color-coded strips:
+/// "CITY - SHOP NAME" on one line (same font, city first), the date +
+/// time below in small text, and a compact status chip. Every strip
+/// gets its own accent color (cycled) so consecutive orders are easy
+/// to tell apart at a glance. The filter defaults to "Pending";
+/// completed orders move to "Done". Tap an order to open the full
+/// packing view with product photos (one photo per product, variants
+/// listed inside), customer notes and per-item stock tools.
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
 
@@ -23,6 +26,17 @@ class OrdersScreen extends StatefulWidget {
 
 class _OrdersScreenState extends State<OrdersScreen> {
   String _filter = 'new'; // new (Pending) | packed (Done) | all
+
+  /// Muted premium palette cycled across the order strips so each
+  /// order line has its own color.
+  static const List<Color> _stripColors = [
+    Color(0xFF7FA6E8), // soft blue
+    Color(0xFF6FC7A8), // jade
+    Color(0xFFC79BD9), // lavender
+    Color(0xFFE8A87F), // warm sand
+    Color(0xFF86C3E0), // sky
+    Color(0xFFB5C99A), // sage
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -66,7 +80,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
                       physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.all(16),
                       itemCount: filtered.length,
-                      itemBuilder: (_, i) => _tile(filtered[i]),
+                      itemBuilder: (_, i) => _tile(filtered[i], i),
                     ),
                   ),
           ),
@@ -81,7 +95,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
       label: Text(
         '$label ($count)',
         style: TextStyle(
-          fontSize: 15,
+          fontSize: 13,
           fontWeight: FontWeight.w800,
           color: selected ? AppColors.onAccent : AppColors.text,
         ),
@@ -91,85 +105,70 @@ class _OrdersScreenState extends State<OrdersScreen> {
       showCheckmark: false,
       selectedColor: AppColors.accent,
       backgroundColor: AppColors.surface,
-      side: BorderSide(color: selected ? AppColors.accent : AppColors.border, width: 1.2),
-      labelPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      side: BorderSide(color: selected ? AppColors.accent : AppColors.border, width: 1.1),
+      // Slim filter chips: minimal padding, compact hit area.
+      labelPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
     );
   }
 
-  /// Slim strip: the customer name big and bold, the SHOP NAME and CITY
-  /// clearly together on the second line (with icons), the date + time
-  /// below in small text, and a compact status chip.
-  Widget _tile(Order o) {
+  /// Slim color-coded strip: "CITY - SHOP NAME" on ONE line in the SAME
+  /// font (city first, like "ANJAR - BANSRI NOVELTY"), the date + time
+  /// below in small text. No separate yellow city line.
+  Widget _tile(Order o, int index) {
     final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
     final when =
         '${DateFormat('dd MMM yyyy').format(dt)}  •  ${DateFormat('hh:mm a').format(dt)}';
-    final name = o.customerName.isNotEmpty
-        ? o.customerName
-        : (o.shopName.isNotEmpty ? o.shopName : 'Order');
-    final shopCity = [
-      if (o.shopName.isNotEmpty) o.shopName,
-      if (o.city.isNotEmpty) o.city,
-    ].where((e) => e.isNotEmpty).join('  •  ');
+    final shop = o.shopName.isNotEmpty ? o.shopName : o.customerName;
+    // City first, then the shop - one line, one font.
+    final title = o.city.isNotEmpty ? '${o.city} - $shop' : (shop.isNotEmpty ? shop : 'Order');
+    final color = _stripColors[index % _stripColors.length];
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.border, width: 1.2),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border, width: 1.1),
       ),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(12),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => OrderDetailScreen(orderId: o.id)),
           ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: IntrinsicHeight(
             child: Row(
               children: [
+                // Color identity bar for this order line.
+                Container(width: 4, decoration: BoxDecoration(color: color, borderRadius: const BorderRadius.only(topLeft: Radius.circular(12), bottomLeft: Radius.circular(12)))),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
-                      ),
-                      if (shopCity.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            const Icon(Icons.storefront_outlined,
-                                size: 15, color: AppColors.accent),
-                            const SizedBox(width: 5),
-                            Expanded(
-                              child: Text(
-                                shopCity,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.accent,
-                                ),
-                              ),
-                            ),
-                          ],
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 9, 12, 9),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: AppColors.text),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          when,
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textDim),
                         ),
                       ],
-                      const SizedBox(height: 3),
-                      Text(
-                        when,
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textDim),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-                const SizedBox(width: 10),
-                _statusChip(o.isPacked),
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: _statusChip(o.isPacked, color),
+                ),
               ],
             ),
           ),
@@ -178,21 +177,23 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
-  /// Compact PENDING / DONE chip for the slim strips.
-  Widget _statusChip(bool packed) {
+  /// Compact PENDING / DONE chip for the slim strips - tinted with the
+  /// order's own color.
+  Widget _statusChip(bool packed, Color color) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: packed ? AppColors.ok : AppColors.accent,
+        color: packed ? AppColors.ok : color.withOpacity(0.18),
         borderRadius: BorderRadius.circular(8),
+        border: packed ? null : Border.all(color: color, width: 1),
       ),
       child: Text(
         packed ? 'DONE' : 'PENDING',
         style: TextStyle(
-          fontSize: 11.5,
+          fontSize: 11,
           fontWeight: FontWeight.w900,
           letterSpacing: 0.5,
-          color: packed ? Colors.black : AppColors.onAccent,
+          color: packed ? Colors.black : color,
         ),
       ),
     );

@@ -10,6 +10,8 @@ import '../state/settings_provider.dart';
 /// - Show Godown (ON by default - turn OFF while a customer is holding the
 ///   phone so they cannot tamper with the catalog; turning it back ON
 ///   shows the Godown display again immediately).
+/// - Show Orders (ON by default - turn OFF to hide the Orders tab on
+///   phones that should not see incoming orders, e.g. a counter phone).
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
@@ -62,6 +64,29 @@ class SettingsScreen extends StatelessWidget {
                   settings.showGodown
                       ? 'ON - the Godown tab stays visible for shop staff.'
                       : 'OFF - the Godown tab is hidden. Customers holding the phone cannot tamper with the catalog. Flip it back ON anytime - it shows again immediately.',
+                  style: const TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border, width: 1.2),
+            ),
+            child: SwitchListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+              value: settings.showOrders,
+              onChanged: (v) => settings.setShowOrders(v),
+              title: const Text('Show Orders', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 6, right: 8),
+                child: Text(
+                  settings.showOrders
+                      ? 'ON - the Orders tab stays visible on this phone.'
+                      : 'OFF - the Orders tab is hidden on this phone. Orders keep arriving on other devices.',
                   style: const TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
                 ),
               ),

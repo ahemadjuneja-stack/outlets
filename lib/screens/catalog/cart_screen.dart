@@ -28,6 +28,9 @@ class _CartScreenState extends State<CartScreen> {
   bool _moreDetails = false; // + expand: Mobile / Address / Note
   bool _placing = false;
 
+  /// Which grouped product cards are expanded (variant rows visible).
+  final Set<String> _expanded = {};
+
   @override
   void dispose() {
     _shop.dispose();
@@ -91,7 +94,7 @@ class _CartScreenState extends State<CartScreen> {
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                ...cart.items.map((it) => _itemTile(it, showPrice)),
+                ..._groupedTiles(cart.items, showPrice),
                 const SizedBox(height: 18),
                 _customerForm(),
                 const SizedBox(height: 18),
@@ -115,76 +118,133 @@ class _CartScreenState extends State<CartScreen> {
     );
   }
 
-  Widget _itemTile(CartItem it, bool showPrice) {
+  /// ONE card per product, no matter how many variants were ordered:
+  /// the photo appears once, the header shows the total qty, and tapping
+  /// the card expands the variant rows (each with its own stepper and
+  /// remove button). A product with 50 variants = one image, not 50.
+  List<Widget> _groupedTiles(List<CartItem> items, bool showPrice) {
+    // Group by product id, keeping the cart order.
+    final groups = <String, List<CartItem>>{};
+    for (final it in items) {
+      groups.putIfAbsent(it.productId, () => []).add(it);
+    }
     final cart = context.read<CartProvider>();
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border, width: 1.2),
-      ),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              width: 74,
-              height: 74,
-              child: SyncedImage(photoBase64: it.photoBase64),
+    return [
+      for (final entry in groups.entries)
+        () {
+          final group = entry.value;
+          final first = group.first;
+          final totalQty = group.fold<int>(0, (a, i) => a + i.qty);
+          final expanded = _expanded.contains(first.productId) || group.length == 1;
+          return Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border, width: 1.2),
             ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  it.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                ),
-                if (it.size.isNotEmpty || it.variant.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    [if (it.size.isNotEmpty) it.size, if (it.variant.isNotEmpty) it.variant].join('  •  '),
-                    style: const TextStyle(fontSize: 13.5, color: AppColors.textDim),
+                // Header: ONE photo, name, total qty, expand chevron.
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: group.length == 1
+                      ? null
+                      : () => setState(() {
+                            if (_expanded.contains(first.productId)) {
+                              _expanded.remove(first.productId);
+                            } else {
+                              _expanded.add(first.productId);
+                            }
+                          }),
+                  child: Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: SizedBox(
+                          width: 74,
+                          height: 74,
+                          child: SyncedImage(photoBase64: first.photoBase64),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              first.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              group.length == 1
+                                  ? (showPrice
+                                      ? '${money(first.rate)}  x  ${totalQty}'
+                                      : 'Qty  $totalQty')
+                                  : '${group.length} variants  •  Qty  $totalQty',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: showPrice ? AppColors.accent : AppColors.text,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (group.length > 1)
+                        Icon(
+                          expanded ? Icons.expand_less : Icons.expand_more,
+                          color: AppColors.textDim,
+                          size: 30,
+                        ),
+                    ],
                   ),
-                ],
-                const SizedBox(height: 6),
-                Text(
-                  showPrice ? '${money(it.rate)}  x  ${it.qty}' : 'Qty  ${it.qty}',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: showPrice ? AppColors.accent : AppColors.text,
-                  ),
                 ),
+                // Expanded: one row per ordered variant.
+                if (expanded)
+                  for (final it in group)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: AppColors.surface2,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AppColors.border, width: 1),
+                            ),
+                            child: Text(
+                              [if (it.size.isNotEmpty) it.size, if (it.variant.isNotEmpty) it.variant]
+                                  .join('  •  '),
+                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          const Spacer(),
+                          QtyStepper(
+                            value: it.qty,
+                            size: 36,
+                            onChanged: (q) {
+                              if (it.dbId != null) cart.setQty(it.dbId!, q);
+                            },
+                          ),
+                          IconButton(
+                            tooltip: 'Remove',
+                            icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 24),
+                            onPressed: it.dbId == null ? null : () => cart.remove(it.dbId!),
+                          ),
+                        ],
+                      ),
+                    ),
               ],
             ),
-          ),
-          const SizedBox(width: 6),
-          Column(
-            children: [
-              QtyStepper(
-                value: it.qty,
-                size: 36,
-                onChanged: (q) {
-                  if (it.dbId != null) cart.setQty(it.dbId!, q);
-                },
-              ),
-              IconButton(
-                tooltip: 'Remove',
-                icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 24),
-                onPressed: it.dbId == null ? null : () => cart.remove(it.dbId!),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
+          );
+        }(),
+    ];
   }
 
   /// Minimal checkout: only Shop Name + City by default; Mobile and
@@ -202,16 +262,17 @@ class _CartScreenState extends State<CartScreen> {
         children: [
           const Text('Order Details', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
           const SizedBox(height: 14),
-          TextField(
-            controller: _shop,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Shop Name *'),
-          ),
-          const SizedBox(height: 12),
+          // City first - vendors scan orders by city, then confirm the shop.
           TextField(
             controller: _city,
             textCapitalization: TextCapitalization.words,
             decoration: const InputDecoration(labelText: 'City Name'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _shop,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Shop Name *'),
           ),
           if (_moreDetails) ...[
             const SizedBox(height: 12),
