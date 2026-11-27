@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/local_db.dart';
 import '../data/sync_service.dart';
 
 /// Real Firebase email/password auth. There is no demo mode - the app only
@@ -43,9 +44,42 @@ class AuthProvider extends ChangeNotifier {
     if (_user == null && _cachedUid != null) {
       // Signed in before, currently offline: keep working locally.
       _offlineSession = true;
+      await _ensureVendorOwnsDevice(_cachedUid!, prefs);
+    } else if (_user != null) {
+      // Online session restored - make sure the local cache still
+      // belongs to this vendor.
+      await _ensureVendorOwnsDevice(_user!.uid, prefs);
     }
     _restoring = false;
     notifyListeners();
+  }
+
+  /// Vendor isolation on shared phones. The local database and photo
+  /// files belong to ONE vendor: when a DIFFERENT email signs in, the
+  /// previous vendor's cached catalog/orders/photos are wiped (the cloud
+  /// copy is untouched) and the sync cursors reset so the new vendor's
+  /// data pulls down fresh. The same vendor signing back in keeps
+  /// everything as it was.
+  Future<void> _ensureVendorOwnsDevice(String uid, [SharedPreferences? prefs]) async {
+    try {
+      final p = prefs ?? await SharedPreferences.getInstance();
+      final owner = p.getString('db_owner_uid');
+      if (owner == uid) return;
+      if (owner != null) {
+        // A different vendor used this phone before - wipe the cache.
+        await LocalDb.I.wipeAll();
+        for (final k in [
+          'lastPull_categories',
+          'lastPull_subcategories',
+          'lastPull_products',
+          'lastPull_orders',
+          'ota_github_etag_v2',
+        ]) {
+          await p.remove(k);
+        }
+      }
+      await p.setString('db_owner_uid', uid);
+    } catch (_) {}
   }
 
   Future<void> _cacheUid(String? uid) async {
@@ -70,6 +104,7 @@ class AuthProvider extends ChangeNotifier {
       );
       _user = cred.user;
       _offlineSession = false;
+      await _ensureVendorOwnsDevice(_user!.uid);
       await _cacheUid(_user?.uid);
       return null;
     } on FirebaseAuthException catch (e) {
@@ -94,6 +129,7 @@ class AuthProvider extends ChangeNotifier {
       );
       _user = cred.user;
       _offlineSession = false;
+      await _ensureVendorOwnsDevice(_user!.uid);
       await _cacheUid(_user?.uid);
       await _ensureAccountDoc(_user!.uid);
       return null;

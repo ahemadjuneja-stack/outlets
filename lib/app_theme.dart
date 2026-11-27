@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 /// OUTLET design system: deep dark blue surfaces, clean borders,
-/// crisp high-contrast text and ONE subtle golden accent.
+/// crisp high-contrast text and ONE subtle ice-blue accent.
 class AppColors {
   AppColors._();
 
@@ -12,8 +12,10 @@ class AppColors {
   static const Color border = Color(0xFF1D2B47);
   static const Color text = Color(0xFFF2F6FF);
   static const Color textDim = Color(0xFF8FA0BF);
-  static const Color accent = Color(0xFFF5B942);
-  static const Color onAccent = Color(0xFF101318);
+  /// Soft ice blue - reads premium on the dark navy surfaces without
+  /// the loud "yellow highlighter" feel.
+  static const Color accent = Color(0xFF9CC2F5);
+  static const Color onAccent = Color(0xFF0B1526);
   static const Color danger = Color(0xFFFF6B6B);
   static const Color ok = Color(0xFF56C271);
   static const Color photoBg = Color(0xFF05080F);

@@ -192,25 +192,14 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.title),
-        actions: [
-          TextButton(
-            onPressed: _saving ? null : () => Navigator.of(context).pop(null),
-            child: const Text('Cancel'),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton(
-              onPressed: (_img == null || _saving) ? null : _save,
-              child: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('Save'),
-            ),
-          ),
-        ],
+        // WhatsApp-DP style: Cancel lives top-left as a plain close
+        // button; the one action that matters (Save) is a BIG always
+        // visible button at the bottom.
+        leading: IconButton(
+          tooltip: 'Cancel',
+          icon: const Icon(Icons.close),
+          onPressed: _saving ? null : () => Navigator.of(context).pop(null),
+        ),
       ),
       body: _error != null && _img == null
           ? Center(
@@ -270,7 +259,7 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                             style: const TextStyle(color: AppColors.danger)),
                       ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
+                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 10),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
@@ -287,6 +276,30 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                    // BIG, impossible-to-miss Save button - the old AppBar
+                    // action was easy to miss (and clipped on some phones).
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size.fromHeight(58),
+                            textStyle: const TextStyle(
+                                fontSize: 18.5, fontWeight: FontWeight.w800),
+                          ),
+                          onPressed: (_img == null || _saving) ? null : _save,
+                          icon: _saving
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2.4),
+                                )
+                              : const Icon(Icons.check_rounded, size: 26),
+                          label: Text(_saving ? 'Saving...' : 'Save'),
+                        ),
                       ),
                     ),
                   ],

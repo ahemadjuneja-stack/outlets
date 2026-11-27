@@ -115,4 +115,21 @@ class ImageStore {
       if (await f.exists()) await f.delete();
     } catch (_) {}
   }
+
+  /// Removes every stored photo (used when a DIFFERENT vendor signs in on
+  /// this phone - cached photos must never leak across accounts).
+  static Future<void> clearAll() async {
+    try {
+      await init();
+      final dir = Directory(p.join(_docsPath, 'images'));
+      if (!await dir.exists()) return;
+      await for (final f in dir.list()) {
+        if (f is File) {
+          try {
+            await f.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
 }
