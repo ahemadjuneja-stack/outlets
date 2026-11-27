@@ -15,6 +15,8 @@ import 'package:flutter/foundation.dart';
 ///   update_required       update is mandatory (no "Later" button)
 ///   apk_download_url      where the forced-update APK lives
 ///   release_notes         text shown in the update dialog
+///   admin_emails          comma-separated emails allowed into the Admin
+///                         Console (user management) inside the app
 ///
 /// Offline-first: if fetch fails (no internet, Firebase down, first launch
 /// on a dead network) the app runs on the built-in DEFAULTS - it never
@@ -47,6 +49,7 @@ class RemoteConfigService extends ChangeNotifier {
         'update_required': false,
         'apk_download_url': '',
         'release_notes': '',
+        'admin_emails': 'ahemadjuneja@gmail.com',
       });
       await refresh();
     } catch (_) {
@@ -127,4 +130,12 @@ class RemoteConfigService extends ChangeNotifier {
   String get apkDownloadUrl => _str('apk_download_url');
 
   String get releaseNotes => _str('release_notes');
+
+  /// Emails allowed to open the in-app Admin Console. Changeable from
+  /// the Remote Config console without a new build.
+  List<String> get adminEmails => _str('admin_emails')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .where((e) => e.isNotEmpty)
+      .toList();
 }

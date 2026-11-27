@@ -15,6 +15,7 @@ import 'state/cart_provider.dart';
 import 'state/catalog_provider.dart';
 import 'state/orders_provider.dart';
 import 'state/settings_provider.dart';
+import 'widgets/common.dart';
 import 'widgets/error_boundary.dart';
 
 Future<void> main() async {
@@ -112,34 +113,12 @@ class SplashScreen extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 96,
-              height: 96,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: AppColors.accent, width: 5),
-              ),
-              alignment: Alignment.center,
-              child: const Text(
-                'O',
-                style: TextStyle(
-                  fontSize: 44,
-                  fontWeight: FontWeight.w900,
-                  color: AppColors.accent,
-                ),
-              ),
-            ),
-            const SizedBox(height: 22),
-            const Text(
-              'OUTLET',
-              style: TextStyle(
-                fontSize: 30,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 4,
-                color: AppColors.text,
-              ),
-            ),
-            const SizedBox(height: 30),
+            // Brand cloud - the same artwork as the app icon / native
+            // splash, so the launch feels like one continuous motion.
+            const AnimatedCloud(height: 118),
+            const SizedBox(height: 26),
+            const OutletLogo(height: 58),
+            const SizedBox(height: 44),
             const SizedBox(
               width: 26,
               height: 26,

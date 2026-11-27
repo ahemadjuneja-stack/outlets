@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/device_session.dart';
 import '../data/local_db.dart';
 import '../data/sync_service.dart';
 
@@ -28,6 +29,7 @@ class AuthProvider extends ChangeNotifier {
   bool _restoring = true;
   bool busy = false;
   String? _cachedUid;
+  String? _cachedEmail;
 
   User? get user => _user;
   bool get offlineSession => _offlineSession;
@@ -35,12 +37,17 @@ class AuthProvider extends ChangeNotifier {
   bool get loggedIn => _user != null || _offlineSession;
   String? get uid => _user?.uid ?? _cachedUid;
 
+  /// Signed-in email (kept across offline restores) - used for admin
+  /// access checks on the Settings screen.
+  String? get email => _user?.email ?? _cachedEmail;
+
   Future<void> restore() async {
     try {
       _user = _auth?.currentUser;
     } catch (_) {}
     final prefs = await SharedPreferences.getInstance();
     _cachedUid = prefs.getString('cached_uid');
+    _cachedEmail = prefs.getString('cached_email');
     if (_user == null && _cachedUid != null) {
       // Signed in before, currently offline: keep working locally.
       _offlineSession = true;
@@ -82,13 +89,16 @@ class AuthProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _cacheUid(String? uid) async {
+  Future<void> _cacheUid(String? uid, [String? email]) async {
     _cachedUid = uid;
+    _cachedEmail = email;
     final prefs = await SharedPreferences.getInstance();
     if (uid == null) {
       await prefs.remove('cached_uid');
+      await prefs.remove('cached_email');
     } else {
       await prefs.setString('cached_uid', uid);
+      if (email != null) await prefs.setString('cached_email', email);
     }
   }
 
@@ -105,7 +115,10 @@ class AuthProvider extends ChangeNotifier {
       _user = cred.user;
       _offlineSession = false;
       await _ensureVendorOwnsDevice(_user!.uid);
-      await _cacheUid(_user?.uid);
+      await _cacheUid(_user?.uid, _user?.email);
+      // Stamp the login email on the account doc so the admin console
+      // can list every vendor by email.
+      await _stampAccountEmail(_user!.uid, email.trim().toLowerCase());
       return null;
     } on FirebaseAuthException catch (e) {
       return _authMessage(e);
@@ -130,8 +143,9 @@ class AuthProvider extends ChangeNotifier {
       _user = cred.user;
       _offlineSession = false;
       await _ensureVendorOwnsDevice(_user!.uid);
-      await _cacheUid(_user?.uid);
+      await _cacheUid(_user?.uid, _user?.email);
       await _ensureAccountDoc(_user!.uid);
+      await _stampAccountEmail(_user!.uid, email.trim().toLowerCase());
       return null;
     } on FirebaseAuthException catch (e) {
       return _authMessage(e);
@@ -158,6 +172,9 @@ class AuthProvider extends ChangeNotifier {
 
   Future<void> signOut() async {
     SyncService.I.detach();
+    // Free this phone's login slot BEFORE the Firebase session ends
+    // (the device doc lives under the vendor's own subtree).
+    await DeviceSession.I.signOutCleanup(uid);
     await _cacheUid(null);
     try {
       await _auth?.signOut();
@@ -186,6 +203,18 @@ class AuthProvider extends ChangeNotifier {
           'updatedAt': now,
         });
       }
+    } catch (_) {}
+  }
+
+  /// Keeps the login email on vendors/{uid}/account/main (merge) so the
+  /// admin console can show who is who. Existing docs are untouched
+  /// apart from the email field.
+  Future<void> _stampAccountEmail(String uid, String email) async {
+    try {
+      await FirebaseFirestore.instance
+          .doc('vendors/$uid/account/main')
+          .set({'email': email, 'updatedAt': DateTime.now().millisecondsSinceEpoch},
+              SetOptions(merge: true));
     } catch (_) {}
   }
 
