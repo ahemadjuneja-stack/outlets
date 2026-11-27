@@ -4,7 +4,7 @@
     <item android:drawable="@color/launch_bg" />
     <item>
         <bitmap
-            android:src="@drawable-nodpi/splash_cloud"
+            android:src="@drawable/splash_cloud"
             android:gravity="center"
             android:tileMode="disabled" />
     </item>
