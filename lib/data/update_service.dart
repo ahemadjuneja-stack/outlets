@@ -281,7 +281,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   void initState() {
     super.initState();
     UpdateService.isReadyOffline(widget.update).then((v) {
-      if (mounted) setState(() _preDownloaded = v);
+      if (mounted) setState(() => _preDownloaded = v);
     });
   }
 
