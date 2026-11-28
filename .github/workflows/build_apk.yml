@@ -95,14 +95,30 @@ jobs:
       - name: Pub get
         run: flutter pub get
 
-      - name: Build release APK
-        run: flutter build apk --release
+      - name: Build release APK (universal + per-ABI)
+        # Universal (all CPUs, ~65 MB) + arm64-only (~3x smaller).
+        # The small arm64 build is what phones should download - on slow
+        # networks a 65 MB download often gets truncated, and a truncated
+        # APK is exactly what makes "install not working" happen.
+        run: |
+          flutter build apk --release
+          flutter build apk --release --split-per-abi
 
       - name: Extract version
         id: ver
         run: |
           echo "version=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d '+' -f 1)" >> "$GITHUB_OUTPUT"
           echo "build=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d '+' -f 2)" >> "$GITHUB_OUTPUT"
+
+      - name: Stage APKs with clear names
+        # arm64 first: the in-app OTA of already-installed builds picks the
+        # FIRST .apk asset, and virtually every phone in use is arm64.
+        run: |
+          B="${{ steps.ver.outputs.build }}"
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/outlet-v${B}-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/outlet-v${B}-full.apk"
+          ls -la dist
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -112,17 +128,26 @@ jobs:
           body: |
             OUTLET v${{ steps.ver.outputs.version }} - build number ${{ steps.ver.outputs.build }}
 
-            Automatic OTA: the app checks this release by itself (on start,
-            every ~12 minutes and on app resume) and pre-downloads the APK.
-            Users just tap Install - data and photos are kept, no uninstall
-            needed, nothing to configure manually.
+            Download & install (phone se):
+            - outlet-v${{ steps.ver.outputs.build }}-arm64.apk  (~20 MB) - har normal 4G/5G phone ke liye. Yehi file download karo.
+            - outlet-v${{ steps.ver.outputs.build }}-full.apk  (~65 MB) - sirf bahut purane 32-bit phone ke liye.
 
-            Note: build 11 moves to a NEW secure release key (the old key
-            had to be retired for security). Android may refuse to install
-            it over the old app - uninstall OUTLET once, install this
-            build, and every future update installs directly over it
-            (login, orders and photos stay safe from then on).
-          files: build/app/outputs/flutter-apk/app-release.apk
+            Update purane OUTLET ke upar hi install ho jayega - login,
+            orders aur photos sab safe rehte hain, uninstall ki zaroorat
+            nahi.
+
+            In-app OTA: the app checks this release by itself (on start,
+            every ~12 minutes and on app resume) and pre-downloads the
+            small arm64 APK. Users just tap Install - data and photos are
+            kept, no uninstall needed, nothing to configure manually.
+
+            Note: builds older than 11 used a retired signing key. If
+            Android refuses to install over such an old build, uninstall
+            OUTLET once, install this build, and every future update
+            installs directly over it (data stays safe from then on).
+          files: |
+            dist/outlet-v${{ steps.ver.outputs.build }}-arm64.apk
+            dist/outlet-v${{ steps.ver.outputs.build }}-full.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -154,8 +179,11 @@ jobs:
           git init -q
           git config user.name "outlets-ci"
           git config user.email "outlets-bot@users.noreply.github.com"
-          cp "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk/app-release.apk" .
-          git add app-release.apk
+          # Mirror the small arm64 build - the app's OTA prefers an asset
+          # with "arm64" in the name, and old app builds take the first
+          # .apk of the release (there is only this one).
+          cp "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk" outlet-arm64.apk
+          git add outlet-arm64.apk
           git commit -qm "$TAG OTA"
           git tag "$TAG"
           git remote add origin git@github.com:ahemadjuneja-stack/outlet-updates.git

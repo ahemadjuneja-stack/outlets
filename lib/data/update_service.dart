@@ -118,12 +118,22 @@ class UpdateService {
             int.tryParse(RegExp(r'build(\d+)').firstMatch(tag)?.group(1) ?? '');
         final assets = (d['assets'] as List?) ?? const [];
         String apk = '';
+        String apkArm64 = '';
         for (final a in assets) {
-          if ((a['name'] ?? '').toString().endsWith('.apk')) {
-            apk = (a['browser_download_url'] ?? '').toString();
-            break;
+          final name = (a['name'] ?? '').toString();
+          if (!name.endsWith('.apk')) continue;
+          final url = (a['browser_download_url'] ?? '').toString();
+          if (url.isEmpty) continue;
+          // CI ships a small arm64 build (~3x smaller) plus a universal
+          // fallback. Prefer arm64 - virtually every phone is arm64 and the
+          // smaller file survives slow / flaky networks far better.
+          if (name.contains('arm64')) {
+            apkArm64 = url;
+          } else if (apk.isEmpty) {
+            apk = url;
           }
         }
+        if (apkArm64.isNotEmpty) apk = apkArm64;
         if (build != null && build > 0 && apk.isNotEmpty) {
           var notes = (d['body'] ?? '').toString();
           final cut = notes.indexOf('OTA note:');
@@ -185,9 +195,20 @@ class UpdateService {
       if (await f.exists() && await f.length() > 1000) return savePath;
       // Clean older APKs so storage never piles up.
       final old = dir.listSync().whereType<File>().toList();
-      await Dio().download(u.apkUrl, savePath);
+      // Download to a .part file first and only rename on success, so an
+      // interrupted download can never leave a broken half-APK cached
+      // (a cached partial file used to make every later install fail).
+      final partPath = '$savePath.part';
+      final part = File(partPath);
+      if (await part.exists()) {
+        try {
+          await part.delete();
+        } catch (_) {}
+      }
+      await Dio().download(u.apkUrl, partPath);
+      await part.rename(savePath);
       for (final o in old) {
-        if (o.path != savePath) {
+        if (o.path != savePath && o.path != partPath) {
           try {
             await o.delete();
           } catch (_) {}
@@ -273,15 +294,25 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       if (!await dir.exists()) await dir.create(recursive: true);
       final savePath = '${dir.path}/outlet-${widget.update.versionCode}.apk';
       if (!_preDownloaded) {
+        // Atomic download (.part -> rename): a half-downloaded APK must
+        // never be handed to the Android package installer.
+        final partPath = '$savePath.part';
+        final part = File(partPath);
+        if (await part.exists()) {
+          try {
+            await part.delete();
+          } catch (_) {}
+        }
         await Dio().download(
           widget.update.apkUrl,
-          savePath,
+          partPath,
           onReceiveProgress: (received, total) {
             if (total > 0 && mounted) {
               setState(() => _progress = received / total);
             }
           },
         );
+        await part.rename(savePath);
       }
       final result = await OpenFilex.open(savePath);
       if (result.type != ResultType.done && mounted) {
