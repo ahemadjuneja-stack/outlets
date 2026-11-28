@@ -795,29 +795,23 @@ class _ZoomablePhotoState extends State<ZoomablePhoto>
   }
 }
 
-/// The OUTLET brand wordmark - a clean, bold, rounded geometric LOWERCASE
-/// "outlet" in PLAIN WHITE, one straight horizontal line, exactly like
-/// the app icon laid out sideways. Deliberately static and untinted:
-/// no shimmer, no ice-blue gradient, no per-letter bobbing - so the text
-/// can never look tinted or clipped in any header.
+/// The OUTLET brand wordmark - the EXACT "outlet" lettering from the
+/// official brand artwork, extracted as a transparent high-res PNG
+/// (assets/outlet_wordmark.png). No font substitution, so the header
+/// matches the brand sample pixel-for-pixel: same rounded letterforms,
+/// same weight, same pure white - and because it is an image with an
+/// intrinsic aspect ratio it can never be clipped or reflowed.
 class OutletLogo extends StatelessWidget {
   final double height;
   const OutletLogo({super.key, this.height = 30});
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      'outlet',
-      // Poppins ExtraBold: thick, modern, rounded geometric sans -
-      // the same typeface as the app icon wordmark.
-      style: TextStyle(
-        fontSize: height * 0.92,
-        fontFamily: 'Poppins',
-        fontWeight: FontWeight.w800,
-        letterSpacing: 0.5,
-        color: AppColors.text, // plain white - matches the dark theme
-        height: 1.0,
-      ),
+    return Image.asset(
+      'assets/outlet_wordmark.png',
+      height: height,
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.medium,
     );
   }
 }
@@ -877,10 +871,11 @@ class _AnimatedCloudState extends State<AnimatedCloud>
   }
 }
 
-/// Full brand lockup for headers: the animated cloud on the LEFT + the
-/// animated "outlet" wordmark on the RIGHT - medium size, balanced so it
-/// reads clearly without shouting. Used on the catalog home, godown,
-/// login and admin screens.
+/// Full brand lockup for headers, laid out EXACTLY like the brand
+/// sample: the cloud on the LEFT + the "outlet" wordmark on the RIGHT,
+/// vertically centered, cloud height = 0.90x the wordmark height and a
+/// tight 0.18x gap (measured from the official sample artwork). Used
+/// on the catalog home, godown, login and admin screens.
 class BrandMark extends StatelessWidget {
   final double height;
   const BrandMark({super.key, this.height = 30});
@@ -892,7 +887,7 @@ class BrandMark extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         AnimatedCloud(height: height * 0.90),
-        SizedBox(width: height * 0.24),
+        SizedBox(width: height * 0.18),
         OutletLogo(height: height),
       ],
     );
