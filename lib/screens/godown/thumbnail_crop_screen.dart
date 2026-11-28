@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
@@ -10,15 +11,24 @@ import 'package:path_provider/path_provider.dart';
 import '../../app_theme.dart';
 import '../../widgets/common.dart' show thumbAspectLabel;
 
-/// Interactive, photo-editor style thumbnail cropper.
+/// Interactive photo-editor style thumbnail cropper - FULL control.
 ///
-/// After picking ANY photo the user lands here: the photo is shown
-/// auto-center-cropped into the required frame (16:9 for categories,
-/// 1:1 for subcategories). The user can drag it up/down/sideways,
-/// pinch to zoom OR use the zoom slider to fine-tune exactly which
-/// part stays visible. The crop frame's aspect ratio is LOCKED, so the
-/// saved image always matches the thumbnail shape used everywhere.
-/// Save writes a cropped JPEG to a temp file and pops with its path.
+/// The crop frame's aspect ratio is LOCKED (16:9 categories, 1:1
+/// subcategories), but everything else is up to the user:
+///
+///  * FREE PAN in all four directions - the photo can be moved however
+///    the user wants; it is only gently pulled back so it never leaves
+///    an empty frame.
+///  * ZOOM OUT is now allowed all the way down to "whole photo fits
+///    inside the frame" - a tall purse is no longer pre-cut. The empty
+///    sides are filled with a clean dark background (exactly what the
+///    saved thumbnail will show).
+///  * The photo can also be zoomed IN for a tight crop, and the frame
+///    shows grid + corner handles like a real editor.
+///  * A LIVE exact preview mirrors precisely what Save will write, so
+///    there are no surprises after saving.
+///
+/// Save renders the frame 1:1 (WYSIWYG) to a JPEG and pops with its path.
 class ThumbnailCropScreen extends StatefulWidget {
   final String sourcePath;
   /// Target ratio width/height (1.0 = square, 16/9 = wide).
@@ -43,6 +53,15 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
   bool _saving = false;
   double _frameW = 0;
   double _frameH = 0;
+
+  /// Zoom level at which the WHOLE photo fits inside the frame
+  /// (cover-fit = 1.0, so fitScale <= 1.0). Null until the image and
+  /// the frame size are both known.
+  double? _fitScale;
+  bool _didInit = false;
+
+  static const double _maxScale = 4.0;
+  static const double _fallbackMin = 0.2;
 
   @override
   void initState() {
@@ -69,22 +88,62 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
     }
   }
 
-  /// Keep the transformation matrix inside "image always covers the
-  /// frame" bounds: translation must stay within
-  ///   tx in [W(1-s), 0]  and  ty in [H(1-s), 0]
-  /// so no black gaps can remain after the gesture ends.
+  /// Cover scale of the image inside the frame (frame px per image px)
+  /// - this is what BoxFit.cover uses at zoom 1.0.
+  double get _coverScale {
+    final img = _img;
+    if (img == null || _frameW <= 0 || _frameH <= 0) return 1.0;
+    return math.max(_frameW / img.width, _frameH / img.height);
+  }
+
+  /// The image rectangle (position + size) in FRAME coordinates for the
+  /// current transformation. This is the single source of truth used by
+  /// the clamp, the live preview and the save - so all three always
+  /// agree on what is visible.
+  ui.Rect _imageRectInFrame() {
+    final img = _img;
+    final m = _ctrl.value;
+    final s = m.storage[0] > 0 ? m.storage[0] : 1.0;
+    final cs = _coverScale;
+    final iw = img?.width.toDouble() ?? 1.0;
+    final ih = img?.height.toDouble() ?? 1.0;
+    final wImg = iw * cs * s;
+    final hImg = ih * cs * s;
+    final left = m.storage[12] + (_frameW * s - wImg) / 2;
+    final top = m.storage[13] + (_frameH * s - hImg) / 2;
+    return ui.Rect.fromLTWH(left, top, wImg, hImg);
+  }
+
+  /// Unified pan clamp. For each axis:
+  ///  - photo larger than the frame -> the frame must stay covered
+  ///    (no empty background in that direction);
+  ///  - photo smaller than the frame (zoomed out) -> the photo must stay
+  ///    FULLY visible inside the frame (it can slide around with clean
+  ///    padding around it, but never leave the frame).
+  /// This is what allows a tall purse to be shown whole with dark bars
+  /// on the sides instead of being aggressively pre-cut.
   void _clampMatrix() {
+    if (_img == null || _frameW <= 0 || _frameH <= 0) return;
     final m = _ctrl.value;
     final s = m.storage[0];
-    if (s <= 0 || _frameW <= 0 || _frameH <= 0) return;
-    double tx = m.storage[12];
-    double ty = m.storage[13];
-    final minX = _frameW * (1 - s);
-    final minY = _frameH * (1 - s);
-    if (tx < minX) tx = minX;
-    if (tx > 0) tx = 0;
-    if (ty < minY) ty = minY;
-    if (ty > 0) ty = 0;
+    if (s <= 0) return;
+    final r = _imageRectInFrame();
+    var left = r.left;
+    var top = r.top;
+    if (r.width >= _frameW) {
+      left = left.clamp(_frameW - r.width, 0.0);
+    } else {
+      left = left.clamp(0.0, _frameW - r.width);
+    }
+    if (r.height >= _frameH) {
+      top = top.clamp(_frameH - r.height, 0.0);
+    } else {
+      top = top.clamp(0.0, _frameH - r.height);
+    }
+    final wImg = r.width;
+    final hImg = r.height;
+    final tx = left - (_frameW * s - wImg) / 2;
+    final ty = top - (_frameH * s - hImg) / 2;
     _ctrl.value = Matrix4.identity()
       ..setEntry(0, 0, s)
       ..setEntry(1, 1, s)
@@ -98,92 +157,84 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
     return s > 0 ? s : 1.0;
   }
 
-  /// Sets the zoom to exactly [s] (used by the zoom slider), keeping the
-  /// CENTER of the visible area fixed and clamping so no gaps can appear.
+  double get _minScale => _fitScale ?? _fallbackMin;
+
+  /// Sets the zoom to exactly [s] (slider / buttons), keeping the CENTER
+  /// of the frame fixed, then applies the unified clamp.
   void _setScale(double s) {
     if (_frameW <= 0 || _frameH <= 0) return;
     final m = _ctrl.value;
     final old = _scale;
-    // Center of the visible region in child coordinates.
     final cx = (_frameW / 2 - m.storage[12]) / old;
     final cy = (_frameH / 2 - m.storage[13]) / old;
-    var tx = _frameW / 2 - cx * s;
-    var ty = _frameH / 2 - cy * s;
-    // Clamp inside the cover bounds.
-    tx = tx.clamp(_frameW * (1 - s), 0.0);
-    ty = ty.clamp(_frameH * (1 - s), 0.0);
     _ctrl.value = Matrix4.identity()
       ..setEntry(0, 0, s)
       ..setEntry(1, 1, s)
-      ..setEntry(0, 3, tx)
-      ..setEntry(1, 3, ty);
+      ..setEntry(0, 3, _frameW / 2 - cx * s)
+      ..setEntry(1, 3, _frameH / 2 - cy * s);
+    _clampMatrix();
+  }
+
+  /// Whole photo visible (zoomed all the way out, centered).
+  void _fitWholePhoto() {
+    final s = _fitScale;
+    if (s == null || _frameW <= 0 || _frameH <= 0) return;
+    _ctrl.value = Matrix4.identity()
+      ..setEntry(0, 0, s)
+      ..setEntry(1, 1, s)
+      ..setEntry(0, 3, _frameW * (1 - s) / 2)
+      ..setEntry(1, 3, _frameH * (1 - s) / 2);
+    _clampMatrix();
   }
 
   Future<void> _save() async {
     final img = _img;
-    if (img == null || _saving) return;
+    if (img == null || _saving || _frameW <= 0) return;
     setState(() {
       _saving = true;
       _error = null;
     });
     try {
+      // WYSIWYG: render EXACTLY the current frame content - including
+      // the clean dark background wherever the zoomed-out photo does
+      // not reach - so the saved thumbnail matches the on-screen frame
+      // and the live preview pixel for pixel.
+      _clampMatrix();
+      final r = _imageRectInFrame();
       final iw = img.width.toDouble();
       final ih = img.height.toDouble();
-      // Cover-fit math of the frame child at identity transformation.
-      final cs = (_frameW / iw) > (_frameH / ih) ? _frameW / iw : _frameH / ih;
-      final offX = (_frameW - iw * cs) / 2;
-      final offY = (_frameH - ih * cs) / 2;
-      // Visible region in child (frame) coordinates, then in image pixels.
-      final m = _ctrl.value;
-      final s = m.storage[0] > 0 ? m.storage[0] : 1.0;
-      final tx = m.storage[12];
-      final ty = m.storage[13];
-      double cx0 = -tx / s;
-      double cy0 = -ty / s;
-      double cw = _frameW / s;
-      double ch = _frameH / s;
-      double sx = (cx0 - offX) / cs;
-      double sy = (cy0 - offY) / cs;
-      double sw = cw / cs;
-      double sh = ch / cs;
-      // Clamp to the image bounds.
-      if (sx < 0) {
-        sw += sx;
-        sx = 0;
-      }
-      if (sy < 0) {
-        sh += sy;
-        sy = 0;
-      }
-      if (sx + sw > iw) sw = iw - sx;
-      if (sy + sh > ih) sh = ih - sy;
-      if (sw < 1 || sh < 1) throw StateError('crop too small');
+      final cs = _coverScale;
+      final s = _scale;
 
-      // Output size: exact target aspect, capped at 960px wide (crisp,
-      // but small enough for fast sync).
-      final ratio = widget.aspect;
-      var outW = 960;
-      var outH = (outW / ratio).round();
-      if (sw < outW) {
-        outW = sw.round();
-        outH = (outW / ratio).round();
-      }
+      // Output width: up to 960 px, never upscaling the photo more than
+      // a small floor so zoomed-out saves stay crisp.
+      var outW = 960.0;
+      final noUpscale = _frameW / (cs * s);
+      if (noUpscale < outW) outW = noUpscale;
+      if (outW < 320) outW = 320;
+      final outH = outW / widget.aspect;
       if (outW < 1 || outH < 1) throw StateError('output too small');
 
-      // Render the crop to a new image.
       final recorder = ui.PictureRecorder();
       final canvas = ui.Canvas(recorder);
-      final paint = ui.Paint()
-        ..filterQuality = ui.FilterQuality.high
-        ..isAntiAlias = true;
+      // Clean dark background fill (same as the frame / live preview).
+      canvas.drawRect(
+        ui.Rect.fromLTWH(0, 0, outW, outH),
+        ui.Paint()..color = AppColors.photoBg,
+      );
+      // The photo, positioned exactly like the frame shows it.
+      final k = outW / _frameW;
       canvas.drawImageRect(
         img,
-        ui.Rect.fromLTWH(sx, sy, sw, sh),
-        ui.Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
-        paint,
+        ui.Rect.fromLTWH(0, 0, iw, ih),
+        ui.Rect.fromLTWH(r.left * k, r.top * k, r.width * k, r.height * k),
+        ui.Paint()
+          ..filterQuality = ui.FilterQuality.high
+          ..isAntiAlias = true,
       );
       final picture = recorder.endRecording();
-      final rendered = await picture.toImage(outW, outH);
+      final rendered =
+          await picture.toImage(outW.round(), outH.round());
       final data = await rendered.toByteData(format: ui.ImageByteFormat.png);
       if (data == null) throw StateError('render failed');
       Uint8List bytes = data.buffer.asUint8List();
@@ -192,8 +243,8 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
       try {
         final jpg = await FlutterImageCompress.compressWithList(
           bytes,
-          minWidth: outW,
-          minHeight: outH,
+          minWidth: outW.round(),
+          minHeight: outH.round(),
           quality: 80,
           format: CompressFormat.jpeg,
         );
@@ -258,23 +309,64 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                               }
                               _frameW = fw;
                               _frameH = fh;
+                              final img = _img;
+                              if (img != null && !_didInit) {
+                                // First layout with a decoded image:
+                                // compute the zoom where the WHOLE photo
+                                // fits, and start there - nothing is ever
+                                // pre-cut on open.
+                                _didInit = true;
+                                final cs = math.max(fw / img.width,
+                                    fh / img.height);
+                                final contain = math.min(fw / img.width,
+                                    fh / img.height);
+                                _fitScale = (contain / cs)
+                                    .clamp(_fallbackMin, 1.0);
+                                WidgetsBinding.instance
+                                    .addPostFrameCallback((_) {
+                                  if (mounted) _fitWholePhoto();
+                                });
+                              }
                               return SizedBox(
                                 width: fw,
                                 height: fh,
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
-                                  child: InteractiveViewer(
-                                    transformationController: _ctrl,
-                                    minScale: 1.0,
-                                    maxScale: 4.0,
-                                    boundaryMargin:
-                                        const EdgeInsets.all(double.infinity),
-                                    onInteractionEnd: (_) => _clampMatrix(),
-                                    child: Image.file(
-                                      File(widget.sourcePath),
-                                      fit: BoxFit.cover,
+                                child: Stack(
+                                  fit: StackFit.passthrough,
+                                  children: [
+                                    // The crop frame: the photo pans and
+                                    // zooms inside it, the empty parts
+                                    // show the same clean dark background
+                                    // the saved thumbnail will have.
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(16),
+                                      child: DecoratedBox(
+                                        decoration: const BoxDecoration(
+                                          color: AppColors.photoBg,
+                                        ),
+                                        child: InteractiveViewer(
+                                          transformationController: _ctrl,
+                                          minScale: _minScale,
+                                          maxScale: _maxScale,
+                                          boundaryMargin:
+                                              const EdgeInsets.all(
+                                                  double.infinity),
+                                          onInteractionEnd: (_) =>
+                                              _clampMatrix(),
+                                          child: Image.file(
+                                            File(widget.sourcePath),
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                    // Crop handles: corner brackets +
+                                    // rule-of-thirds grid, editor style.
+                                    IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: _CropFramePainter(),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               );
                             },
@@ -289,7 +381,7 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                             style: const TextStyle(color: AppColors.danger)),
                       ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 10),
+                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
@@ -298,19 +390,19 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                           const SizedBox(width: 8),
                           Flexible(
                             child: Text(
-                              'Drag the photo to adjust, pinch or use the slider '
-                              'to zoom - the frame stays locked at '
+                              'Drag the photo anywhere, zoom in or OUT - '
+                              'zoomed-out sides get a clean dark background. '
+                              'The frame stays locked at '
                               '${thumbAspectLabel(widget.aspect)}',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
-                                  fontSize: 13.5, color: AppColors.textDim),
+                                  fontSize: 13, color: AppColors.textDim),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    // Zoom SLIDER: same precision as a photo editor - pinch
-                    // works too, and the slider tracks the pinch live.
+                    // Zoom SLIDER + Fit / Fill shortcuts.
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 24),
                       child: AnimatedBuilder(
@@ -321,28 +413,57 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                                 size: 21, color: AppColors.textDim),
                             Expanded(
                               child: Slider(
-                                value: _scale.clamp(1.0, 4.0),
-                                min: 1.0,
-                                max: 4.0,
+                                value:
+                                    _scale.clamp(_minScale, _maxScale),
+                                min: _minScale,
+                                max: _maxScale,
                                 onChanged: _saving ? null : _setScale,
                               ),
                             ),
                             const Icon(Icons.zoom_in,
                                 size: 21, color: AppColors.textDim),
-                            const SizedBox(width: 6),
-                            // Reset: back to the centered 1x auto-crop.
-                            IconButton(
-                              tooltip: 'Reset',
-                              icon: const Icon(Icons.restart_alt, size: 22),
-                              color: AppColors.textDim,
-                              onPressed: _saving ? null : () => _setScale(1.0),
+                            const SizedBox(width: 4),
+                            _shortcutButton(
+                              tooltip: 'Fit whole photo',
+                              icon: Icons.fit_screen_outlined,
+                              onTap: _fitWholePhoto,
+                            ),
+                            _shortcutButton(
+                              tooltip: 'Fill the frame (cover crop)',
+                              icon: Icons.crop_free,
+                              onTap: () => _setScale(1.0),
                             ),
                           ],
                         ),
                       ),
                     ),
-                    // BIG, impossible-to-miss Save button - the old AppBar
-                    // action was easy to miss (and clipped on some phones).
+                    // LIVE EXACT PREVIEW - a miniature of the crop frame
+                    // driven by the same transformation, showing exactly
+                    // what Save will write (padding included).
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                      child: Row(
+                        children: [
+                          _LivePreview(
+                            sourcePath: widget.sourcePath,
+                            aspect: widget.aspect,
+                            controller: _ctrl,
+                            frameW: _frameW,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Text(
+                              'Live preview - exactly what will be saved',
+                              style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: AppColors.textDim,
+                                  fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // BIG, impossible-to-miss Save button.
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
                       child: SizedBox(
@@ -367,6 +488,119 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                     ),
                   ],
                 ),
+    );
+  }
+
+  Widget _shortcutButton({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      icon: Icon(icon, size: 22),
+      color: AppColors.textDim,
+      onPressed: _saving ? null : onTap,
+    );
+  }
+}
+
+/// Corner brackets + rule-of-thirds grid drawn on top of the crop frame,
+/// like a real photo editor - makes it obvious what is being kept.
+class _CropFramePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Rule-of-thirds grid.
+    final grid = Paint()
+      ..color = Colors.white.withValues(alpha: 0.16)
+      ..strokeWidth = 1;
+    for (final t in const [1 / 3, 2 / 3]) {
+      canvas.drawLine(Offset(size.width * t, 0),
+          Offset(size.width * t, size.height), grid);
+      canvas.drawLine(Offset(0, size.height * t),
+          Offset(size.width, size.height * t), grid);
+    }
+    // Frame outline.
+    final outline = Paint()
+      ..style = PaintingStyle.stroke
+      ..color = Colors.white.withValues(alpha: 0.5)
+      ..strokeWidth = 1.3;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(0.65, 0.65, size.width - 1.3, size.height - 1.3),
+        const Radius.circular(15.5),
+      ),
+      outline,
+    );
+    // Corner brackets - the "crop handles".
+    final handle = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.2
+      ..color = Colors.white
+      ..strokeCap = StrokeCap.round;
+    const l = 24.0;
+    const o = 4.0;
+    void bracket(Offset corner, Offset dx, Offset dy) {
+      canvas.drawLine(corner, corner + dx, handle);
+      canvas.drawLine(corner, corner + dy, handle);
+    }
+
+    bracket(Offset(o, o), const Offset(l, 0), const Offset(0, l));
+    bracket(Offset(size.width - o, o), const Offset(-l, 0), const Offset(0, l));
+    bracket(Offset(o, size.height - o),
+        const Offset(l, 0), const Offset(0, -l));
+    bracket(Offset(size.width - o, size.height - o),
+        const Offset(-l, 0), const Offset(0, -l));
+  }
+
+  @override
+  bool shouldRepaint(covariant _CropFramePainter oldDelegate) => false;
+}
+
+/// A miniature of the crop frame that mirrors the live transformation -
+/// a true WYSIWYG preview of the saved thumbnail.
+class _LivePreview extends StatelessWidget {
+  final String sourcePath;
+  final double aspect;
+  final TransformationController controller;
+  final double frameW;
+
+  const _LivePreview({
+    required this.sourcePath,
+    required this.aspect,
+    required this.controller,
+    required this.frameW,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (frameW <= 0) return const SizedBox.shrink();
+    const pw = 124.0;
+    final ph = pw / aspect;
+    final z = pw / frameW;
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) => Container(
+        width: pw,
+        height: ph,
+        decoration: BoxDecoration(
+          color: AppColors.photoBg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: AppColors.border, width: 1.2),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(9),
+          child: Transform(
+            transform: (Matrix4.identity()..scale(z)).multiplied(
+                  controller.value,
+                ),
+            child: Image.file(
+              File(sourcePath),
+              fit: BoxFit.cover,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
