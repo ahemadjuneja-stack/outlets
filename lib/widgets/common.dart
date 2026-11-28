@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -12,6 +13,20 @@ import '../state/cart_provider.dart';
 
 /// Shows a photo either from the app's private file (preferred) or from the
 /// synced base64 copy that came from another device.
+///
+/// PERFORMANCE - this widget paints on every catalog / inventory / order
+/// screen, so it is the #1 scroll-smoothness lever:
+///  * Photos decode at SCREEN resolution by default (auto cacheWidth) -
+///    a 12 MP camera photo paints at ~1080 px wide instead of 4000 px,
+///    so scrolling never stutters on a big photo.
+///  * base64 strings are decoded ONCE into a small static cache. A
+///    rebuild reuses the SAME bytes, so Flutter sees the SAME
+///    ImageProvider and reuses the already-decoded image - no re-decode
+///    and no one-frame blank flash when a button (e.g. Out of Stock)
+///    rebuilds the screen.
+///  * gaplessPlayback keeps the previous frame visible while a provider
+///    resolves, and RepaintBoundary stops photo repaints from cascading
+///    into the whole screen.
 class SyncedImage extends StatelessWidget {
   final String? photoPath;
   final String? photoBase64;
@@ -21,6 +36,7 @@ class SyncedImage extends StatelessWidget {
 
   /// Decodes the image at this pixel width instead of full resolution -
   /// big photos (e.g. 12MP) decode instantly and swipe without stutter.
+  /// Leave null to auto-size to the widget's own [width] or the screen.
   final int? cacheWidth;
 
   const SyncedImage({
@@ -33,18 +49,71 @@ class SyncedImage extends StatelessWidget {
     this.cacheWidth,
   });
 
+  /// base64 -> bytes, decoded at most ONCE per string (small LRU cache).
+  /// Returning the SAME Uint8List for the same string makes MemoryImage
+  /// equal across rebuilds, so the decoded image is reused instead of
+  /// the picture disappearing for a frame while it re-decodes.
+  static const int _maxDecoded = 24;
+  static final LinkedHashMap<String, Uint8List> _b64Cache = LinkedHashMap();
+
+  static Uint8List decodeBase64Once(String b64) {
+    final hit = _b64Cache.remove(b64);
+    if (hit != null) {
+      _b64Cache[b64] = hit;
+      return hit;
+    }
+    final bytes = base64Decode(b64);
+    _b64Cache[b64] = bytes;
+    while (_b64Cache.length > _maxDecoded) {
+      _b64Cache.remove(_b64Cache.keys.first);
+    }
+    return bytes;
+  }
+
+  /// Pixel width to decode at: explicit [cacheWidth] > this widget's own
+  /// box [width] > the physical screen width. Never decodes larger than
+  /// needed for a crisp paint.
+  int? _decodeWidth(BuildContext context) {
+    if (cacheWidth != null && cacheWidth! > 0) return cacheWidth;
+    double? logical;
+    if (width != null && width! > 0) logical = width;
+    try {
+      final mq = MediaQuery.of(context);
+      logical ??= mq.size.width;
+      if (logical > 0 && mq.devicePixelRatio > 0) {
+        return (logical * mq.devicePixelRatio).round();
+      }
+    } catch (_) {}
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final cw = _decodeWidth(context);
     Widget? child;
     if (photoPath != null && photoPath!.isNotEmpty) {
       final f = File(ImageStore.absPathOf(photoPath!));
       if (f.existsSync()) {
-        child = Image.file(f, fit: fit, width: width, height: height, cacheWidth: cacheWidth);
+        child = Image.file(
+          f,
+          fit: fit,
+          width: width,
+          height: height,
+          cacheWidth: cw,
+          gaplessPlayback: true,
+        );
       }
     }
     if (child == null && photoBase64 != null && photoBase64!.isNotEmpty) {
       try {
-        child = Image.memory(base64Decode(photoBase64!), fit: fit, width: width, height: height, cacheWidth: cacheWidth);
+        child = Image.memory(
+          decodeBase64Once(photoBase64!),
+          fit: fit,
+          width: width,
+          height: height,
+          cacheWidth: cw,
+          gaplessPlayback: true,
+        );
       } catch (_) {}
     }
     if (child == null) {
@@ -56,7 +125,10 @@ class SyncedImage extends StatelessWidget {
         child: const Icon(Icons.image_outlined, size: 42, color: AppColors.textDim),
       );
     }
-    return child;
+    // Isolate the photo in its own layer: a photo repaint (or a provider
+    // rebuild after tapping a button) can never force the rest of the
+    // screen to repaint - that cascade was the "blink".
+    return RepaintBoundary(child: child);
   }
 }
 
@@ -271,7 +343,7 @@ class EmptyState extends StatelessWidget {
 
 /// Cloud sync status pill for app bars. Tap to force a sync.
 class SyncPill extends StatelessWidget {
-  const SyncPill({super.key});
+  const SyncPill();
 
   @override
   Widget build(BuildContext context) {
@@ -303,7 +375,7 @@ class SyncPill extends StatelessWidget {
 
 /// Cart icon with a golden item-count badge.
 class CartButton extends StatelessWidget {
-  const CartButton({super.key});
+  const CartButton();
 
   @override
   Widget build(BuildContext context) {
@@ -425,11 +497,14 @@ class _NaturalGalleryCardState extends State<NaturalGalleryCard> {
   }
 
   /// Decodes the image header once to learn its natural aspect ratio.
+  /// The measurement decode is TINY (24 px wide for file photos, and the
+  /// shared cached bytes for base64 photos), so measuring a tile never
+  /// decodes a full 12 MP photo on the UI thread.
   void _measureImage() {
     ImageProvider? provider;
     if (widget.photoPath != null && widget.photoPath!.isNotEmpty) {
       final f = File(ImageStore.absPathOf(widget.photoPath!));
-      if (f.existsSync()) provider = FileImage(f);
+      if (f.existsSync()) provider = ResizeImage(FileImage(f), width: 24);
     }
     provider ??= _memoryProvider();
     if (provider == null) {
@@ -461,7 +536,9 @@ class _NaturalGalleryCardState extends State<NaturalGalleryCard> {
     final b64 = widget.photoBase64;
     if (b64 == null || b64.isEmpty) return null;
     try {
-      return MemoryImage(base64Decode(b64));
+      // Same cached bytes as the display image -> same ImageProvider ->
+      // the aspect measurement reuses the already-decoded picture.
+      return MemoryImage(SyncedImage.decodeBase64Once(b64));
     } catch (_) {
       return null;
     }
@@ -539,7 +616,7 @@ class _NaturalGalleryCardState extends State<NaturalGalleryCard> {
 
 /// Small red "OUT OF STOCK" chip used on gallery tiles.
 class OutOfStockBadge extends StatelessWidget {
-  const OutOfStockBadge({super.key});
+  const OutOfStockBadge();
 
   @override
   Widget build(BuildContext context) {
@@ -610,15 +687,18 @@ class _NaturalPhotoState extends State<NaturalPhoto> {
     }
   }
 
+  /// Measures the natural aspect ratio with a TINY decode (24 px wide for
+  /// file photos; the shared cached bytes for base64 photos) - never a
+  /// full-resolution decode just to learn the ratio.
   void _measureImage() {
     ImageProvider? provider;
     if (widget.photoPath != null && widget.photoPath!.isNotEmpty) {
       final f = File(ImageStore.absPathOf(widget.photoPath!));
-      if (f.existsSync()) provider = FileImage(f);
+      if (f.existsSync()) provider = ResizeImage(FileImage(f), width: 24);
     }
     if (provider == null && widget.photoBase64 != null && widget.photoBase64!.isNotEmpty) {
       try {
-        provider = MemoryImage(base64Decode(widget.photoBase64!));
+        provider = MemoryImage(SyncedImage.decodeBase64Once(widget.photoBase64!));
       } catch (_) {}
     }
     if (provider == null) {
@@ -819,6 +899,9 @@ class OutletLogo extends StatelessWidget {
 /// The brand CLOUD, extracted from the official app icon as a transparent
 /// PNG (white cloud + soft ice-blue overlay). It drifts and breathes
 /// gently - a calm "floating in the sky" motion, never distracting.
+/// The animation is wrapped in a RepaintBoundary so its 60 fps motion
+/// repaints ONLY the cloud layer - the app bar / header around it (and
+/// anything scrolling under it) never repaints because of the cloud.
 class AnimatedCloud extends StatefulWidget {
   /// Visual height of the cloud. The cloud artwork is wide (~1.84:1),
   /// so width = height * 1.84.
@@ -845,28 +928,30 @@ class _AnimatedCloudState extends State<AnimatedCloud>
   @override
   Widget build(BuildContext context) {
     final h = widget.height;
-    return AnimatedBuilder(
-      animation: _float,
-      builder: (context, _) {
-        final t = _float.value;
-        // Gentle vertical bob + a slight horizontal drift, out of phase,
-        // plus a very subtle "breathing" scale.
-        final bob = math.sin(2 * math.pi * t) * h * 0.045;
-        final drift = math.sin(2 * math.pi * t + math.pi / 3) * h * 0.028;
-        final breathe = 1.0 + math.sin(2 * math.pi * t + math.pi / 2) * 0.018;
-        return Transform.translate(
-          offset: Offset(drift, bob),
-          child: Transform.scale(
-            scale: breathe,
-            child: Image.asset(
-              'assets/cloud_logo.png',
-              height: h,
-              fit: BoxFit.contain,
-              filterQuality: FilterQuality.medium,
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _float,
+        builder: (context, _) {
+          final t = _float.value;
+          // Gentle vertical bob + a slight horizontal drift, out of phase,
+          // plus a very subtle "breathing" scale.
+          final bob = math.sin(2 * math.pi * t) * h * 0.045;
+          final drift = math.sin(2 * math.pi * t + math.pi / 3) * h * 0.028;
+          final breathe = 1.0 + math.sin(2 * math.pi * t + math.pi / 2) * 0.018;
+          return Transform.translate(
+            offset: Offset(drift, bob),
+            child: Transform.scale(
+              scale: breathe,
+              child: Image.asset(
+                'assets/cloud_logo.png',
+                height: h,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.medium,
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
