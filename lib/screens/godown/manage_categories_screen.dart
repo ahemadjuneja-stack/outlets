@@ -14,14 +14,14 @@ import 'thumbnail_crop_screen.dart';
 /// all from the same screen. Tap any row (or its pencil icon) to edit
 /// the name and photo of that category / subcategory.
 ///
-/// Thumbnails have FIXED shapes: categories are 9:5 (wide), subcategories
+/// Thumbnails have FIXED shapes: categories are 16:9 (wide), subcategories
 /// are 1:1 (square). Every photo picked here opens the cropper first so
 /// the vendor can drag/zoom to fit the frame.
 
-/// Category thumb ratio (wide 9:5).
-const double _catAspect = 9 / 5;
-/// Subcategory thumb ratio (square).
-const double _subAspect = 1.0;
+/// Category thumb ratio (wide 16:9) - same constant everywhere in the app.
+const double _catAspect = kCategoryThumbAspect;
+/// Subcategory thumb ratio (square 1:1) - same constant everywhere.
+const double _subAspect = kSubcategoryThumbAspect;
 
 /// Manages categories and subcategories from one screen.
 class ManageCategoriesScreen extends StatefulWidget {
@@ -148,14 +148,11 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
               onTap: () => _showEditCategoryDialog(c),
               child: Row(
                 children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: SizedBox(
-                      // Category thumbs are wide (9:5).
-                      width: 90,
-                      height: 50,
-                      child: SyncedImage(photoPath: c.photoPath, photoBase64: c.photoBase64),
-                    ),
+                  RatioThumb(
+                    photoPath: c.photoPath,
+                    photoBase64: c.photoBase64,
+                    aspect: _catAspect, // 16:9
+                    width: 92,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -206,14 +203,11 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
               onTap: () => _showEditSubcategoryDialog(s),
               child: Row(
                 children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: SizedBox(
-                      // Subcategory thumbs are square (1:1).
-                      width: 62,
-                      height: 62,
-                      child: SyncedImage(photoPath: s.photoPath, photoBase64: s.photoBase64),
-                    ),
+                  RatioThumb(
+                    photoPath: s.photoPath,
+                    photoBase64: s.photoBase64,
+                    aspect: _subAspect, // 1:1
+                    width: 62,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -271,7 +265,7 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
           sourcePath: picked.path,
           aspect: aspect,
           title: aspect == _catAspect
-              ? 'Category Thumbnail (9:5)'
+              ? 'Category Thumbnail (16:9)'
               : 'Subcategory Thumbnail (1:1)',
         ),
       ),
@@ -304,26 +298,28 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                     }
                   },
                   child: Container(
-                    height: 100,
-                    width: 180,
+                    width: 170,
                     decoration: BoxDecoration(
                       color: AppColors.fieldBg,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: AppColors.border, width: 1.3),
                     ),
-                    child: photo == null
-                        ? const Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.add_photo_alternate_outlined, size: 34, color: AppColors.accent),
-                              SizedBox(height: 6),
-                              Text('Thumbnail (9:5)', style: TextStyle(fontSize: 12.5, color: AppColors.textDim)),
-                            ],
-                          )
-                        : ClipRRect(
-                            borderRadius: BorderRadius.circular(13),
-                            child: SyncedImage(photoPath: photo!.relPath, photoBase64: photo!.base64),
-                          ),
+                    child: AspectRatio(
+                      aspectRatio: _catAspect, // exact 16:9 preview
+                      child: photo == null
+                          ? const Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.add_photo_alternate_outlined, size: 30, color: AppColors.accent),
+                                SizedBox(height: 6),
+                                Text('Thumbnail (16:9)', style: TextStyle(fontSize: 12.5, color: AppColors.textDim)),
+                              ],
+                            )
+                          : ClipRRect(
+                              borderRadius: BorderRadius.circular(13),
+                              child: SyncedImage(photoPath: photo!.relPath, photoBase64: photo!.base64),
+                            ),
+                    ),
                   ),
                 ),
               ),
@@ -476,18 +472,20 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                   }
                 },
                 child: Container(
-                  height: 132,
-                  width: 132,
+                  width: 220,
                   decoration: BoxDecoration(
                     color: AppColors.fieldBg,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: AppColors.border, width: 1.3),
                   ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(13),
-                    child: SyncedImage(
-                      photoPath: newPhoto?.relPath ?? c.photoPath,
-                      photoBase64: newPhoto?.base64 ?? c.photoBase64,
+                  child: AspectRatio(
+                    aspectRatio: _catAspect, // exact 16:9 preview
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(13),
+                      child: SyncedImage(
+                        photoPath: newPhoto?.relPath ?? c.photoPath,
+                        photoBase64: newPhoto?.base64 ?? c.photoBase64,
+                      ),
                     ),
                   ),
                 ),
@@ -547,18 +545,21 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                   }
                 },
                 child: Container(
-                  height: 96,
-                  width: double.infinity,
+                  height: 132,
+                  width: 132,
                   decoration: BoxDecoration(
                     color: AppColors.fieldBg,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: AppColors.border, width: 1.3),
                   ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(13),
-                    child: SyncedImage(
-                      photoPath: newPhoto?.relPath ?? s.photoPath,
-                      photoBase64: newPhoto?.base64 ?? s.photoBase64,
+                  child: AspectRatio(
+                    aspectRatio: _subAspect, // exact 1:1 preview
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(13),
+                      child: SyncedImage(
+                        photoPath: newPhoto?.relPath ?? s.photoPath,
+                        photoBase64: newPhoto?.base64 ?? s.photoBase64,
+                      ),
                     ),
                   ),
                 ),

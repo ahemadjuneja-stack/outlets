@@ -8,14 +8,17 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../app_theme.dart';
+import '../../widgets/common.dart' show thumbAspectLabel;
 
-/// Interactive thumbnail cropper.
+/// Interactive, photo-editor style thumbnail cropper.
 ///
 /// After picking ANY photo the user lands here: the photo is shown
-/// auto-center-cropped into the required frame (1:1 for categories,
-/// 16:9 for subcategories). The user can drag it up/down/sideways and
-/// pinch to zoom to fine-tune exactly which part stays visible. Save
-/// writes a cropped JPEG to a temp file and pops with its path.
+/// auto-center-cropped into the required frame (16:9 for categories,
+/// 1:1 for subcategories). The user can drag it up/down/sideways,
+/// pinch to zoom OR use the zoom slider to fine-tune exactly which
+/// part stays visible. The crop frame's aspect ratio is LOCKED, so the
+/// saved image always matches the thumbnail shape used everywhere.
+/// Save writes a cropped JPEG to a temp file and pops with its path.
 class ThumbnailCropScreen extends StatefulWidget {
   final String sourcePath;
   /// Target ratio width/height (1.0 = square, 16/9 = wide).
@@ -82,6 +85,33 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
     if (tx > 0) tx = 0;
     if (ty < minY) ty = minY;
     if (ty > 0) ty = 0;
+    _ctrl.value = Matrix4.identity()
+      ..setEntry(0, 0, s)
+      ..setEntry(1, 1, s)
+      ..setEntry(0, 3, tx)
+      ..setEntry(1, 3, ty);
+  }
+
+  /// Current zoom scale of the crop frame.
+  double get _scale {
+    final s = _ctrl.value.storage[0];
+    return s > 0 ? s : 1.0;
+  }
+
+  /// Sets the zoom to exactly [s] (used by the zoom slider), keeping the
+  /// CENTER of the visible area fixed and clamping so no gaps can appear.
+  void _setScale(double s) {
+    if (_frameW <= 0 || _frameH <= 0) return;
+    final m = _ctrl.value;
+    final old = _scale;
+    // Center of the visible region in child coordinates.
+    final cx = (_frameW / 2 - m.storage[12]) / old;
+    final cy = (_frameH / 2 - m.storage[13]) / old;
+    var tx = _frameW / 2 - cx * s;
+    var ty = _frameH / 2 - cy * s;
+    // Clamp inside the cover bounds.
+    tx = tx.clamp(_frameW * (1 - s), 0.0);
+    ty = ty.clamp(_frameH * (1 - s), 0.0);
     _ctrl.value = Matrix4.identity()
       ..setEntry(0, 0, s)
       ..setEntry(1, 1, s)
@@ -268,14 +298,47 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                           const SizedBox(width: 8),
                           Flexible(
                             child: Text(
-                              'Drag the photo to adjust, pinch to zoom - '
-                              'the frame keeps the ${widget.aspect == 1.0 ? '1:1' : '9:5'} shape',
+                              'Drag the photo to adjust, pinch or use the slider '
+                              'to zoom - the frame stays locked at '
+                              '${thumbAspectLabel(widget.aspect)}',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                   fontSize: 13.5, color: AppColors.textDim),
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                    // Zoom SLIDER: same precision as a photo editor - pinch
+                    // works too, and the slider tracks the pinch live.
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: AnimatedBuilder(
+                        animation: _ctrl,
+                        builder: (context, _) => Row(
+                          children: [
+                            const Icon(Icons.zoom_out,
+                                size: 21, color: AppColors.textDim),
+                            Expanded(
+                              child: Slider(
+                                value: _scale.clamp(1.0, 4.0),
+                                min: 1.0,
+                                max: 4.0,
+                                onChanged: _saving ? null : _setScale,
+                              ),
+                            ),
+                            const Icon(Icons.zoom_in,
+                                size: 21, color: AppColors.textDim),
+                            const SizedBox(width: 6),
+                            // Reset: back to the centered 1x auto-crop.
+                            IconButton(
+                              tooltip: 'Reset',
+                              icon: const Icon(Icons.restart_alt, size: 22),
+                              color: AppColors.textDim,
+                              onPressed: _saving ? null : () => _setScale(1.0),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     // BIG, impossible-to-miss Save button - the old AppBar

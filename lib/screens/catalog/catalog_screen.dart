@@ -10,8 +10,8 @@ import '../settings_screen.dart';
 import 'product_detail_screen.dart';
 
 /// Catalog tab - Pinterest-style photo grid.
-///   Level 1: Categories      (1:1 square tiles with a name label)
-///   Level 2: Subcategories   (16:9 wide tiles with a name label)
+///   Level 1: Categories      (16:9 wide tiles with a name label)
+///   Level 2: Subcategories   (1:1 square tiles with a name label)
 ///   Level 3: Products        (pure image tiles, NO name, natural ratio)
 ///     -> swipe gallery
 /// Customers navigate by photo; category/subcategory names stay visible
@@ -118,7 +118,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         return _ImageTile(
           photoPath: c.photoPath,
           photoBase64: c.photoBase64,
-          aspect: 1.0, // categories are always square
+          aspect: kCategoryThumbAspect, // categories are always 16:9
           label: c.name,
           onTap: () => setState(() => _categoryId = c.id),
         );
@@ -144,7 +144,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         return _ImageTile(
           photoPath: s.photoPath,
           photoBase64: s.photoBase64,
-          aspect: 16 / 9, // subcategories are always wide
+          aspect: kSubcategoryThumbAspect, // subcategories are always 1:1
           label: s.name,
           onTap: () => setState(() => _subcategoryId = s.id),
         );

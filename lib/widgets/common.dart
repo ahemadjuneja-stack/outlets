@@ -60,6 +60,64 @@ class SyncedImage extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// THUMBNAIL ASPECT RATIO RULES (single source of truth).
+// Category thumbnails are ALWAYS wide 16:9, subcategory thumbnails are
+// ALWAYS square 1:1 - on EVERY screen (catalog, inventory, manager).
+// Use [RatioThumb] so the shape can never drift between screens.
+// ----------------------------------------------------------------------------
+
+/// Category thumbnails: strict 16:9 (wide).
+const double kCategoryThumbAspect = 16 / 9;
+
+/// Subcategory thumbnails: strict 1:1 (square).
+const double kSubcategoryThumbAspect = 1.0;
+
+/// Human label for a thumbnail aspect (for cropper titles / hints).
+String thumbAspectLabel(double aspect) {
+  if ((aspect - 1.0).abs() < 0.01) return '1:1';
+  if ((aspect - 16 / 9).abs() < 0.05) return '16:9';
+  return aspect.toStringAsFixed(2);
+}
+
+/// A thumbnail box with an EXACT, locked aspect ratio (16:9 for
+/// categories, 1:1 for subcategories). The photo is center-cropped to
+/// fill (never stretched), so every screen shows the same clean shape.
+class RatioThumb extends StatelessWidget {
+  final String? photoPath;
+  final String? photoBase64;
+
+  /// [kCategoryThumbAspect] or [kSubcategoryThumbAspect].
+  final double aspect;
+
+  /// Optional fixed width; the height follows from the aspect ratio.
+  final double? width;
+  final BorderRadius radius;
+
+  const RatioThumb({
+    super.key,
+    required this.photoPath,
+    required this.photoBase64,
+    required this.aspect,
+    this.width,
+    this.radius = const BorderRadius.all(Radius.circular(12)),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: radius,
+      child: SizedBox(
+        width: width,
+        child: AspectRatio(
+          aspectRatio: aspect,
+          child: SyncedImage(photoPath: photoPath, photoBase64: photoBase64),
+        ),
+      ),
+    );
+  }
+}
+
 /// Photo-first card used across the catalog grids. The photo is CLEAN
 /// (nothing written on it); the name sits in a solid bar BELOW the
 /// thumbnail, so the image is never covered by text.
@@ -738,107 +796,27 @@ class _ZoomablePhotoState extends State<ZoomablePhoto>
 }
 
 /// The OUTLET brand wordmark - a clean, bold, rounded geometric LOWERCASE
-/// "outlet" ("out" white + "let" accent) in one straight horizontal line,
-/// like the app icon laid out sideways. No tagline. Every letter is
-/// animated:
-///   1. staggered slide-up + fade entrance, then
-///   2. an endless gentle wave (each letter bobs slightly out of phase),
-///   3. with a soft shimmer sweeping across the whole wordmark.
-class OutletLogo extends StatefulWidget {
+/// "outlet" in PLAIN WHITE, one straight horizontal line, exactly like
+/// the app icon laid out sideways. Deliberately static and untinted:
+/// no shimmer, no ice-blue gradient, no per-letter bobbing - so the text
+/// can never look tinted or clipped in any header.
+class OutletLogo extends StatelessWidget {
   final double height;
   const OutletLogo({super.key, this.height = 30});
 
   @override
-  State<OutletLogo> createState() => _OutletLogoState();
-}
-
-class _OutletLogoState extends State<OutletLogo>
-    with TickerProviderStateMixin {
-  late final AnimationController _intro = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1500),
-  )..forward();
-  late final AnimationController _wave = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 2600),
-  )..repeat();
-
-  // Lowercase rounded wordmark: "out" (white) + "let" (accent).
-  static const List<String> _letters = ['o', 'u', 't', 'l', 'e', 't'];
-  static const int _goldFrom = 3; // letters[3..5] ("let") use the accent
-
-  @override
-  void dispose() {
-    _intro.dispose();
-    _wave.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final h = widget.height;
-    final fontSize = h * 0.92;
-    const letterSpacing = 0.5;
-
-    return AnimatedBuilder(
-      animation: Listenable.merge([_intro, _wave]),
-      builder: (context, _) {
-        final introMs = _intro.value * 1500;
-        final waveT = _wave.value;
-        // Shimmer band position: sweeps left -> right once per wave cycle.
-        final sweep = waveT * 2.4 - 0.7;
-
-        return ShaderMask(
-          blendMode: BlendMode.srcATop,
-          shaderCallback: (bounds) => LinearGradient(
-            begin: Alignment(sweep - 0.35, 0),
-            end: Alignment(sweep + 0.35, 0),
-            colors: const [
-              Color(0x009CC2F5),
-              Color(0x669CC2F5),
-              Color(0xCCFFFFFF),
-              Color(0x669CC2F5),
-              Color(0x009CC2F5),
-            ],
-            stops: const [0.0, 0.35, 0.5, 0.65, 1.0],
-          ).createShader(bounds),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              for (var i = 0; i < _letters.length; i++) _letter(i, fontSize, letterSpacing, introMs, waveT, h),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _letter(int i, double fontSize, double letterSpacing,
-      double introMs, double waveT, double h) {
-    // Staggered entrance: each letter starts 130ms after the previous one.
-    final p = ((introMs - i * 130) / 450).clamp(0.0, 1.0);
-    final eased = Curves.easeOutCubic.transform(p);
-    // Endless gentle wave: every letter bobs slightly, out of phase.
-    final bob = math.sin(2 * math.pi * waveT - i * 0.55) * h * 0.055;
-    final dy = (1 - eased) * h * 0.6 + bob;
-
-    return Opacity(
-      opacity: eased,
-      child: Transform.translate(
-        offset: Offset(0, dy),
-        child: Text(
-          _letters[i],
-          style: TextStyle(
-            fontSize: fontSize,
-            // Poppins ExtraBold: thick, modern, rounded geometric sans.
-            fontFamily: 'Poppins',
-            fontWeight: FontWeight.w800,
-            letterSpacing: letterSpacing,
-            color: i >= _goldFrom ? AppColors.accent : AppColors.text,
-            height: 1.0,
-          ),
-        ),
+    return Text(
+      'outlet',
+      // Poppins ExtraBold: thick, modern, rounded geometric sans -
+      // the same typeface as the app icon wordmark.
+      style: TextStyle(
+        fontSize: height * 0.92,
+        fontFamily: 'Poppins',
+        fontWeight: FontWeight.w800,
+        letterSpacing: 0.5,
+        color: AppColors.text, // plain white - matches the dark theme
+        height: 1.0,
       ),
     );
   }
