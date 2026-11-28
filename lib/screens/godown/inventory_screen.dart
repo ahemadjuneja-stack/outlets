@@ -10,6 +10,7 @@ import '../../state/catalog_provider.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 import 'add_product_screen.dart';
+import 'category_dialogs.dart';
 
 /// Inventory follows the same clean hierarchy as the catalog:
 ///   Categories -> Subcategories -> Products.
@@ -17,6 +18,10 @@ import 'add_product_screen.dart';
 /// 4:3 - a real photo gallery). Tap any product tile to manage it:
 /// replace photo, mark in/out of stock or delete. Out-of-stock products
 /// stay visible here with a red badge (they leave the customer catalog).
+///
+/// NEW categories and subcategories (name + thumbnail) can be added
+/// RIGHT HERE at their level of the hierarchy - no need to visit the
+/// godown Categories management page while uploading products.
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
 
@@ -87,10 +92,15 @@ class _InventoryScreenState extends State<InventoryScreen> {
 
   Widget _body(CatalogProvider catalog) {
     if (catalog.categories.isEmpty) {
-      return const EmptyState(
+      // Empty inventory: the very first thing to create is a category,
+      // so offer it right here instead of sending the vendor away.
+      return _emptyAdd(
         icon: Icons.inventory_2_outlined,
         title: 'No products yet',
-        subtitle: 'Tap "Add Product" to create your first product\nwith a photo and flexible variant boxes.',
+        subtitle:
+            'Start by creating a category (name + photo).\nThen add a subcategory and upload products\nwith their photos and variant boxes.',
+        label: 'Add Category',
+        onTap: () => showAddCategoryDialog(context),
       );
     }
     if (_categoryId == null) return _categories(catalog);
@@ -104,16 +114,23 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Widget _categories(CatalogProvider catalog) {
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-      itemCount: catalog.categories.length,
-      itemBuilder: (_, i) => _navTile(
-        catalog: catalog,
-        aspect: kCategoryThumbAspect, // categories are always 16:9
-        photoPath: catalog.categories[i].photoPath,
-        photoBase64: catalog.categories[i].photoBase64,
-        title: catalog.categories[i].name,
-        subtitle: '${catalog.subsOf(catalog.categories[i].id).length} subcategories',
-        onTap: () => setState(() => _categoryId = catalog.categories[i].id),
-      ),
+      // +1 tile at the top: add a NEW category from right here.
+      itemCount: catalog.categories.length + 1,
+      itemBuilder: (_, i) {
+        if (i == 0) {
+          return _addTile('Add Category', () => showAddCategoryDialog(context));
+        }
+        final c = catalog.categories[i - 1];
+        return _navTile(
+          catalog: catalog,
+          aspect: kCategoryThumbAspect, // categories are always 16:9
+          photoPath: c.photoPath,
+          photoBase64: c.photoBase64,
+          title: c.name,
+          subtitle: '${catalog.subsOf(c.id).length} subcategories',
+          onTap: () => setState(() => _categoryId = c.id),
+        );
+      },
     );
   }
 
@@ -122,24 +139,114 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Widget _subcategories(CatalogProvider catalog, Category cat) {
     final subs = catalog.subsOf(cat.id);
     if (subs.isEmpty) {
-      return const EmptyState(
+      // No subcategory in this category yet: add the first one right
+      // here (the parent category is pre-selected in the dialog).
+      return _emptyAdd(
         icon: Icons.grid_view_outlined,
         title: 'No subcategories here',
-        subtitle: 'Add subcategories from the Categories tile.',
+        subtitle:
+            'Add one now with a name and a square photo.\nProducts are uploaded inside a subcategory.',
+        label: 'Add Subcategory',
+        onTap: () => showAddSubcategoryDialog(context, initialCategoryId: cat.id),
       );
     }
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-      itemCount: subs.length,
-      itemBuilder: (_, i) => _navTile(
-        catalog: catalog,
-        aspect: kSubcategoryThumbAspect, // subcategories are always 1:1
-        photoPath: subs[i].photoPath,
-        photoBase64: subs[i].photoBase64,
-        title: subs[i].name,
-        subtitle: '${catalog.inventoryProductsOf(subs[i].id).length} products',
-        onTap: () => setState(() => _subcategoryId = subs[i].id),
+      // +1 tile at the top: add a NEW subcategory (inside this category).
+      itemCount: subs.length + 1,
+      itemBuilder: (_, i) {
+        if (i == 0) {
+          return _addTile(
+            'Add Subcategory',
+            () => showAddSubcategoryDialog(context, initialCategoryId: cat.id),
+          );
+        }
+        final s = subs[i - 1];
+        return _navTile(
+          catalog: catalog,
+          aspect: kSubcategoryThumbAspect, // subcategories are always 1:1
+          photoPath: s.photoPath,
+          photoBase64: s.photoBase64,
+          title: s.name,
+          subtitle: '${catalog.inventoryProductsOf(s.id).length} products',
+          onTap: () => setState(() => _subcategoryId = s.id),
+        );
+      },
+    );
+  }
+
+  /// Dashed-accent "Add ..." tile at the top of a list - same look as the
+  /// Manage Categories screen so the add option feels native everywhere.
+  Widget _addTile(String label, VoidCallback onTap) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.accent, width: 1.4),
       ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: SizedBox(
+            height: 58,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.add_circle, color: AppColors.accent, size: 28),
+                const SizedBox(width: 10),
+                Text(label, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.accent)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Empty level with a direct action button (add category / add
+  /// subcategory) instead of a dead-end message.
+  Widget _emptyAdd({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return ListView(
+      padding: const EdgeInsets.all(26),
+      children: [
+        const SizedBox(height: 54),
+        Icon(icon, size: 64, color: AppColors.textDim),
+        const SizedBox(height: 18),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          subtitle,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 15, color: AppColors.textDim, height: 1.4),
+        ),
+        const SizedBox(height: 26),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.accent,
+              foregroundColor: AppColors.onAccent,
+              minimumSize: const Size.fromHeight(52),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            ),
+            onPressed: onTap,
+            icon: const Icon(Icons.add, size: 26),
+            label: Text(label, style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
+          ),
+        ),
+      ],
     );
   }
 
