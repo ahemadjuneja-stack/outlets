@@ -7,6 +7,7 @@ import '../../data/image_store.dart';
 import '../../state/catalog_provider.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
+import 'category_dialogs.dart';
 
 /// Bulk product upload with SLIDE-BY-SLIDE assignment.
 ///
@@ -247,11 +248,7 @@ class _AddProductScreenState extends State<AddProductScreen> {
             : 'Add Products'),
       ),
       body: catalog.visibleSubcategories.isEmpty
-          ? const EmptyState(
-              icon: Icons.category_outlined,
-              title: 'Create a subcategory first',
-              subtitle: 'Go to Categories and add at least one category\nand one subcategory, then come back.',
-            )
+          ? _needSubcategories(catalog)
           : Column(
               children: [
                 _thumbStrip(),
@@ -268,6 +265,66 @@ class _AddProductScreenState extends State<AddProductScreen> {
                 _saveBar(),
               ],
             ),
+    );
+  }
+
+  /// No subcategory yet? Create one RIGHT HERE - same dialogs as the
+  /// manage screen (name + thumbnail). No round trip to the godown.
+  Widget _needSubcategories(CatalogProvider catalog) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.category_outlined, size: 64, color: AppColors.textDim),
+            const SizedBox(height: 18),
+            const Text(
+              'Create a subcategory first',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Products live inside a subcategory.\nCreate a category and a subcategory right here -\nno need to leave the upload screen.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 15, color: AppColors.textDim, height: 1.4),
+            ),
+            const SizedBox(height: 24),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.accent,
+                  foregroundColor: AppColors.onAccent,
+                  minimumSize: const Size.fromHeight(52),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: () => showAddCategoryDialog(context),
+                icon: const Icon(Icons.add, size: 26),
+                label: const Text('Add Category', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
+              ),
+            ),
+            if (catalog.categories.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.accent,
+                    side: const BorderSide(color: AppColors.accent, width: 1.4),
+                    minimumSize: const Size.fromHeight(52),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () => showAddSubcategoryDialog(context),
+                  icon: const Icon(Icons.add, size: 26),
+                  label: const Text('Add Subcategory', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -535,7 +592,7 @@ class _AddProductScreenState extends State<AddProductScreen> {
         const SizedBox(height: 4),
         const Text(
           'One box per variant of this photo. Qty sets how many pieces\none "+" tap adds in the catalog.',
-          style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+          style: const TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
         ),
         const SizedBox(height: 12),
         for (var b = 0; b < d.boxes.length; b++) _variantBox(d, b),
