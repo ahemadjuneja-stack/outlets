@@ -107,6 +107,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
       itemCount: catalog.categories.length,
       itemBuilder: (_, i) => _navTile(
         catalog: catalog,
+        aspect: kCategoryThumbAspect, // categories are always 16:9
         photoPath: catalog.categories[i].photoPath,
         photoBase64: catalog.categories[i].photoBase64,
         title: catalog.categories[i].name,
@@ -132,6 +133,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
       itemCount: subs.length,
       itemBuilder: (_, i) => _navTile(
         catalog: catalog,
+        aspect: kSubcategoryThumbAspect, // subcategories are always 1:1
         photoPath: subs[i].photoPath,
         photoBase64: subs[i].photoBase64,
         title: subs[i].name,
@@ -143,6 +145,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
 
   Widget _navTile({
     required CatalogProvider catalog,
+    /// 16:9 for categories, 1:1 for subcategories - locked app-wide.
+    required double aspect,
     String? photoPath,
     String? photoBase64,
     required String title,
@@ -165,13 +169,13 @@ class _InventoryScreenState extends State<InventoryScreen> {
             padding: const EdgeInsets.all(10),
             child: Row(
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: SizedBox(
-                    width: 62,
-                    height: 62,
-                    child: SyncedImage(photoPath: photoPath, photoBase64: photoBase64),
-                  ),
+                RatioThumb(
+                  photoPath: photoPath,
+                  photoBase64: photoBase64,
+                  aspect: aspect,
+                  // Wide 16:9 category thumbs are a bit wider; square
+                  // subcategory thumbs stay compact.
+                  width: aspect > 1.5 ? 92 : 62,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
