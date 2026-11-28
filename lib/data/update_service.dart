@@ -31,15 +31,17 @@ class AppUpdate {
 /// In-App OTA update - fully automatic, no manual step anywhere.
 ///
 /// Pipeline: `git push` -> GitHub Actions builds the APK -> GitHub Release
-/// (private) + CI mirrors the APK to the PUBLIC `outlet-updates` repo
-/// -> this service checks the mirror's public Releases API and the app
-/// updates itself in place (data, orders and photos are never touched).
+/// on THIS (public) repo -> this service checks the repo's public
+/// Releases API and the app updates itself in place (data, orders and
+/// photos are never touched).
 ///
 /// Sources (in order):
-///   1. GitHub Releases API of the PUBLIC mirror repo (automatic - CI
-///      mirrors every release; the app has no token, so the source repo
-///      can stay private)
-///      https://api.github.com/repos/ahemadjuneja-stack/outlet-updates/releases/latest
+///   1. GitHub Releases API of the PUBLIC source repo. The old
+///      `outlet-updates` mirror repo no longer exists; the source repo
+///      itself is public now, so the app (which has no token) can read
+///      its releases directly - one less moving part, no mirror to
+///      break.
+///      https://api.github.com/repos/ahemadjuneja-stack/outlets/releases/latest
 ///   2. Firestore `app_config/version` (manual fallback)
 ///
 /// Checks happen automatically: on app start, every ~12 minutes while the
@@ -47,10 +49,11 @@ class AppUpdate {
 /// (Blinkit/WhatsApp-style silent delivery). The APK is pre-downloaded
 /// quietly in the background, so the user usually just taps Install.
 class UpdateService {
-  /// PUBLIC mirror repo - releases of a PRIVATE repo need authentication,
-  /// which the app does not have. CI copies every APK here automatically.
+  /// PUBLIC source repo - releases are readable without any token. The
+  /// old mirror repo (`outlet-updates`) was deleted, which silently
+  /// killed every update check (404) - this is the direct fix.
   static const String _ghLatest =
-      'https://api.github.com/repos/ahemadjuneja-stack/outlet-updates/releases/latest';
+      'https://api.github.com/repos/ahemadjuneja-stack/outlets/releases/latest';
 
   /// Guards so we never stack two update dialogs / two downloads.
   static bool _busy = false;
@@ -278,7 +281,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   void initState() {
     super.initState();
     UpdateService.isReadyOffline(widget.update).then((v) {
-      if (mounted) setState(() => _preDownloaded = v);
+      if (mounted) setState(() _preDownloaded = v);
     });
   }
 
