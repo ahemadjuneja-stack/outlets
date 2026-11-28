@@ -16,17 +16,21 @@ import '../../widgets/common.dart' show thumbAspectLabel;
 /// The crop frame's aspect ratio is LOCKED (16:9 categories, 1:1
 /// subcategories), but everything else is up to the user:
 ///
+///  * The photo is rendered with BoxFit.CONTAIN, so the WHOLE photo is
+///    always present in the scene - it can NEVER be pre-cut on open.
+///    A tall purse opens fully visible (handle to base) with clean dark
+///    bars beside it; zooming only ever reveals MORE of the photo.
 ///  * FREE PAN in all four directions - the photo can be moved however
 ///    the user wants; it is only gently pulled back so it never leaves
 ///    an empty frame.
-///  * ZOOM OUT is now allowed all the way down to "whole photo fits
-///    inside the frame" - a tall purse is no longer pre-cut. The empty
-///    sides are filled with a clean dark background (exactly what the
-///    saved thumbnail will show).
-///  * The photo can also be zoomed IN for a tight crop, and the frame
-///    shows grid + corner handles like a real editor.
+///  * ZOOM both ways: zoom IN for a tight crop (photo covers the frame),
+///    zoom OUT for extra clean dark padding around the whole subject.
+///  * The frame shows grid + corner handles like a real editor.
 ///  * A LIVE exact preview mirrors precisely what Save will write, so
 ///    there are no surprises after saving.
+///
+/// Zoom 1.0 = whole photo fits (contain, nothing cut). The "Fill frame"
+/// shortcut jumps to the zoom where the photo just covers the frame.
 ///
 /// Save renders the frame 1:1 (WYSIWYG) to a JPEG and pops with its path.
 class ThumbnailCropScreen extends StatefulWidget {
@@ -54,14 +58,11 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
   double _frameW = 0;
   double _frameH = 0;
 
-  /// Zoom level at which the WHOLE photo fits inside the frame
-  /// (cover-fit = 1.0, so fitScale <= 1.0). Null until the image and
-  /// the frame size are both known.
-  double? _fitScale;
   bool _didInit = false;
 
-  static const double _maxScale = 4.0;
-  static const double _fallbackMin = 0.2;
+  /// Zoom floor: half the contain size - allows extra clean dark padding
+  /// around the whole subject, but keeps the photo reasonably visible.
+  static const double _minScale = 0.5;
 
   @override
   void initState() {
@@ -88,30 +89,56 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
     }
   }
 
-  /// Cover scale of the image inside the frame (frame px per image px)
-  /// - this is what BoxFit.cover uses at zoom 1.0.
-  double get _coverScale {
+  /// Contain scale of the image inside the frame (frame px per image px)
+  /// - this is what BoxFit.contain paints at zoom 1.0: the WHOLE photo
+  /// visible, letterboxed, nothing cut.
+  double get _containScale {
     final img = _img;
     if (img == null || _frameW <= 0 || _frameH <= 0) return 1.0;
-    return math.max(_frameW / img.width, _frameH / img.height);
+    return math.min(_frameW / img.width, _frameH / img.height);
   }
+
+  /// Zoom (relative to contain, i.e. zoom 1.0) at which the photo just
+  /// COVERS the frame with no background visible. This is the tightest
+  /// "no dark bars" crop possible.
+  double get _coverZoom {
+    final img = _img;
+    if (img == null || _frameW <= 0 || _frameH <= 0) return 1.0;
+    final contain = math.min(_frameW / img.width, _frameH / img.height);
+    final cover = math.max(_frameW / img.width, _frameH / img.height);
+    return cover / contain;
+  }
+
+  /// Zoom ceiling: at least 4x contain, but always comfortably past the
+  /// cover point so every photo (even a very tall one) can be zoomed to
+  /// a full-bleed tight crop.
+  double get _maxScale => math.max(4.0, _coverZoom * 1.25);
 
   /// The image rectangle (position + size) in FRAME coordinates for the
   /// current transformation. This is the single source of truth used by
   /// the clamp, the live preview and the save - so all three always
   /// agree on what is visible.
+  ///
+  /// The child of the InteractiveViewer is a frame-sized box with the
+  /// photo painted CONTAIN + centered inside it, so at zoom 1.0 the
+  /// photo rect is (centered contain rect); the matrix then maps it as
+  /// left = tx + s * left0, etc.
   ui.Rect _imageRectInFrame() {
     final img = _img;
     final m = _ctrl.value;
     final s = m.storage[0] > 0 ? m.storage[0] : 1.0;
-    final cs = _coverScale;
+    final cs = _containScale;
     final iw = img?.width.toDouble() ?? 1.0;
     final ih = img?.height.toDouble() ?? 1.0;
-    final wImg = iw * cs * s;
-    final hImg = ih * cs * s;
-    final left = m.storage[12] + (_frameW * s - wImg) / 2;
-    final top = m.storage[13] + (_frameH * s - hImg) / 2;
-    return ui.Rect.fromLTWH(left, top, wImg, hImg);
+    // Photo size inside the frame-sized child at zoom 1.0 (contain).
+    final wImg0 = iw * cs;
+    final hImg0 = ih * cs;
+    return ui.Rect.fromLTWH(
+      m.storage[12] + s * (_frameW - wImg0) / 2,
+      m.storage[13] + s * (_frameH - hImg0) / 2,
+      wImg0 * s,
+      hImg0 * s,
+    );
   }
 
   /// Unified pan clamp. For each axis:
@@ -120,8 +147,6 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
   ///  - photo smaller than the frame (zoomed out) -> the photo must stay
   ///    FULLY visible inside the frame (it can slide around with clean
   ///    padding around it, but never leave the frame).
-  /// This is what allows a tall purse to be shown whole with dark bars
-  /// on the sides instead of being aggressively pre-cut.
   void _clampMatrix() {
     if (_img == null || _frameW <= 0 || _frameH <= 0) return;
     final m = _ctrl.value;
@@ -140,10 +165,12 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
     } else {
       top = top.clamp(0.0, _frameH - r.height);
     }
-    final wImg = r.width;
-    final hImg = r.height;
-    final tx = left - (_frameW * s - wImg) / 2;
-    final ty = top - (_frameH * s - hImg) / 2;
+    final cs = _containScale;
+    final wImg0 = (_img?.width.toDouble() ?? 1.0) * cs;
+    final hImg0 = (_img?.height.toDouble() ?? 1.0) * cs;
+    // Invert _imageRectInFrame: left = tx + s * (fw - wImg0) / 2
+    final tx = left - s * (_frameW - wImg0) / 2;
+    final ty = top - s * (_frameH - hImg0) / 2;
     _ctrl.value = Matrix4.identity()
       ..setEntry(0, 0, s)
       ..setEntry(1, 1, s)
@@ -156,8 +183,6 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
     final s = _ctrl.value.storage[0];
     return s > 0 ? s : 1.0;
   }
-
-  double get _minScale => _fitScale ?? _fallbackMin;
 
   /// Sets the zoom to exactly [s] (slider / buttons), keeping the CENTER
   /// of the frame fixed, then applies the unified clamp.
@@ -175,15 +200,10 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
     _clampMatrix();
   }
 
-  /// Whole photo visible (zoomed all the way out, centered).
+  /// Whole photo visible (contain fit, centered) - zoom 1.0, identity
+  /// matrix. Nothing is ever pre-cut.
   void _fitWholePhoto() {
-    final s = _fitScale;
-    if (s == null || _frameW <= 0 || _frameH <= 0) return;
-    _ctrl.value = Matrix4.identity()
-      ..setEntry(0, 0, s)
-      ..setEntry(1, 1, s)
-      ..setEntry(0, 3, _frameW * (1 - s) / 2)
-      ..setEntry(1, 3, _frameH * (1 - s) / 2);
+    _ctrl.value = Matrix4.identity();
     _clampMatrix();
   }
 
@@ -203,7 +223,7 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
       final r = _imageRectInFrame();
       final iw = img.width.toDouble();
       final ih = img.height.toDouble();
-      final cs = _coverScale;
+      final cs = _containScale;
       final s = _scale;
 
       // Output width: up to 960 px, never upscaling the photo more than
@@ -312,16 +332,10 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                               final img = _img;
                               if (img != null && !_didInit) {
                                 // First layout with a decoded image:
-                                // compute the zoom where the WHOLE photo
-                                // fits, and start there - nothing is ever
-                                // pre-cut on open.
+                                // start at zoom 1.0 (identity) - the
+                                // WHOLE photo is visible, contain fit,
+                                // absolutely nothing pre-cut on open.
                                 _didInit = true;
-                                final cs = math.max(fw / img.width,
-                                    fh / img.height);
-                                final contain = math.min(fw / img.width,
-                                    fh / img.height);
-                                _fitScale = (contain / cs)
-                                    .clamp(_fallbackMin, 1.0);
                                 WidgetsBinding.instance
                                     .addPostFrameCallback((_) {
                                   if (mounted) _fitWholePhoto();
@@ -352,9 +366,16 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                                                   double.infinity),
                                           onInteractionEnd: (_) =>
                                               _clampMatrix(),
+                                          // CONTAIN, never cover: the
+                                          // whole photo stays renderable
+                                          // at every zoom - a cover fit
+                                          // here would pre-cut the photo
+                                          // (tall purse losing its top
+                                          // and bottom) before the user
+                                          // even touches anything.
                                           child: Image.file(
                                             File(widget.sourcePath),
-                                            fit: BoxFit.cover,
+                                            fit: BoxFit.contain,
                                           ),
                                         ),
                                       ),
@@ -390,9 +411,9 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                           const SizedBox(width: 8),
                           Flexible(
                             child: Text(
-                              'Drag the photo anywhere, zoom in or OUT - '
-                              'zoomed-out sides get a clean dark background. '
-                              'The frame stays locked at '
+                              'Poori photo dikhti hai - drag karke set karo, '
+                              'zoom IN for tight crop, zoom OUT for clean '
+                              'dark padding. Frame stays locked at '
                               '${thumbAspectLabel(widget.aspect)}',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
@@ -424,14 +445,14 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                                 size: 21, color: AppColors.textDim),
                             const SizedBox(width: 4),
                             _shortcutButton(
-                              tooltip: 'Fit whole photo',
+                              tooltip: 'Fit whole photo (nothing cut)',
                               icon: Icons.fit_screen_outlined,
                               onTap: _fitWholePhoto,
                             ),
                             _shortcutButton(
                               tooltip: 'Fill the frame (cover crop)',
                               icon: Icons.crop_free,
-                              onTap: () => _setScale(1.0),
+                              onTap: () => _setScale(_coverZoom),
                             ),
                           ],
                         ),
@@ -518,7 +539,7 @@ class _CropFramePainter extends CustomPainter {
       canvas.drawLine(Offset(size.width * t, 0),
           Offset(size.width * t, size.height), grid);
       canvas.drawLine(Offset(0, size.height * t),
-          Offset(size.width, size.height * t), grid);
+          Offset(size.width * t, size.height), grid);
     }
     // Frame outline.
     final outline = Paint()
@@ -594,9 +615,11 @@ class _LivePreview extends StatelessWidget {
             transform: (Matrix4.identity()..scale(z)).multiplied(
                   controller.value,
                 ),
+            // CONTAIN like the main frame, so the preview is a true
+            // 1:1 miniature of it - whole photo, bars and all.
             child: Image.file(
               File(sourcePath),
-              fit: BoxFit.cover,
+              fit: BoxFit.contain,
             ),
           ),
         ),
