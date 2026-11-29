@@ -83,8 +83,7 @@ class _AdminScreenState extends State<AdminScreen> {
     } catch (_) {
       if (mounted) {
         setState(() => _error =
-            'Could not load vendors. Check your internet connection and the '
-            'Firestore rules (admin access), then pull to refresh.');
+            'Could not load vendors. Check your internet connection and try again.');
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -256,7 +255,7 @@ class _VendorCardState extends State<_VendorCard> {
               SetOptions(merge: true));
       widget.onChanged();
     } catch (_) {
-      _toast('Could not update - check connection / rules');
+      _toast('Could not update. Check your connection and try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -274,7 +273,7 @@ class _VendorCardState extends State<_VendorCard> {
               SetOptions(merge: true));
       widget.onChanged();
     } catch (_) {
-      _toast('Could not update - check connection / rules');
+      _toast('Could not update. Check your connection and try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -289,7 +288,7 @@ class _VendorCardState extends State<_VendorCard> {
               SetOptions(merge: true));
       widget.onChanged();
     } catch (_) {
-      _toast('Could not update - check connection / rules');
+      _toast('Could not update. Check your connection and try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -327,7 +326,7 @@ class _VendorCardState extends State<_VendorCard> {
           .delete();
       await _loadDevices();
     } catch (_) {
-      _toast('Could not remove - check connection / rules');
+      _toast('Could not remove. Check your connection and try again.');
     }
   }
 
@@ -356,7 +355,7 @@ class _VendorCardState extends State<_VendorCard> {
       }
       await _loadDevices();
     } catch (_) {
-      _toast('Could not sign out - check connection / rules');
+      _toast('Could not sign out. Check your connection and try again.');
     }
   }
 

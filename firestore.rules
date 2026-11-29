@@ -2,22 +2,285 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // =================== helpers ===================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(vendorId) {
+      return signedIn() && request.auth.uid == vendorId;
+    }
+
     // Admin emails allowed to manage every vendor from the in-app
     // Admin Console. Keep this list in sync with the Remote Config key
     // `admin_emails` (the app checks that list before showing the
     // console; these rules let the reads/writes through).
     function isAdmin() {
-      return request.auth != null
+      return signedIn()
           && request.auth.token.email in ['ahemadjuneja@gmail.com'];
     }
 
-    // Each vendor only touches its own subtree (same account on all
-    // devices). Admins can read/manage every vendor's account and
-    // device list from the Admin Console.
-    match /vendors/{vendorId}/{document=**} {
-      allow read, write: if request.auth != null
-                         && request.auth.uid == vendorId;
-      allow read, write: if isAdmin();
+    // Server time - all timestamp sanity checks use this, never the
+    // (spoofable) client clock.
+    function nowMs() {
+      return request.time.toMillis();
+    }
+
+    // 2100-01-01 - sane upper bound for every timestamp field.
+    function maxTs() {
+      return 4102444800000;
+    }
+
+    // Keys actually added/changed by THIS write (merge-safe).
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // Synced catalog photos are base64 JPEG strings (the app converts
+    // EVERY photo to JPEG before syncing - see ImageStore.import and
+    // ThumbnailCropScreen). ~900k chars of base64 is ~675 KB of image,
+    // keeping every document safely under the 1 MB Firestore limit.
+    function photoOk(d, key) {
+      return d.get(key, null) == null
+          || (d.get(key, '') is string && d.get(key, '').size() <= 900000);
+    }
+
+    function shortStr(d, key, maxLen) {
+      return d.get(key, '') is string
+          && d.get(key, '').size() > 0
+          && d.get(key, '').size() <= maxLen;
+    }
+
+    // =================== vendor subtree ===================
+    // Every path below is deny-by-default: a vendor can ONLY touch its
+    // own subtree, and only the specific collections the app uses with
+    // validated field types/values. Anything not matched here is denied.
+
+    match /vendors/{vendorId} {
+
+      // ---------- subscription account (payment-critical) ----------
+      // Vendors can NOT edit their own subscription: no self-activation,
+      // no free expiry extensions (the old rules allowed exactly that).
+      // A vendor may only:
+      //   - CREATE the exact 30-day trial doc, once, at signup
+      //   - UPDATE their own login email on that doc
+      // Admins manage everything else (block / activate, +30 days,
+      // phone limit). Online payment activation must come from a
+      // verified Razorpay webhook / Cloud Function (Admin SDK bypasses
+      // these rules).
+      match /account/main {
+        function trialCreateOk(d) {
+          return d.keys().hasOnly(
+                   ['isActive', 'expiryDate', 'maxDevices', 'plan',
+                    'createdAt', 'updatedAt'])
+              && d.get('isActive', null) == true
+              && d.get('plan', null) == 'trial'
+              && d.get('maxDevices', null) == 2
+              && d.get('expiryDate', null) is int
+              && d.get('expiryDate', 0) > nowMs()
+              && d.get('expiryDate', 0) <= nowMs() + 35 * 24 * 3600 * 1000
+              && d.get('createdAt', null) is int
+              && d.get('createdAt', 0) >= 0
+              && d.get('updatedAt', null) is int
+              && d.get('updatedAt', 0) >= 0;
+        }
+
+        allow read: if isOwner(vendorId) || isAdmin();
+        allow create: if isOwner(vendorId) && trialCreateOk(request.resource.data);
+        // Owner: stamping the login email + leaving a read-only payment
+        // trail (lastPaymentId/lastPaymentAt). These fields can NEVER
+        // activate or extend a subscription - only the webhook/admin can.
+        allow update: if isOwner(vendorId)
+                      && changed().hasOnly(
+                           ['email', 'updatedAt', 'lastPaymentId', 'lastPaymentAt'])
+                      && (request.resource.data.get('email', null) == null
+                          || (request.resource.data.get('email', '') is string
+                              && request.resource.data.get('email', '').size() <= 200))
+                      && (request.resource.data.get('lastPaymentId', null) == null
+                          || (request.resource.data.get('lastPaymentId', '') is string
+                              && request.resource.data.get('lastPaymentId', '').size() <= 64))
+                      && (request.resource.data.get('lastPaymentAt', null) == null
+                          || (request.resource.data.get('lastPaymentAt', 0) is int
+                              && request.resource.data.get('lastPaymentAt', 0) >= 0
+                              && request.resource.data.get('lastPaymentAt', 0) <= maxTs()));
+        // Admin console: block/activate, +30 days, phone limit.
+        allow update: if isAdmin();
+        allow delete: if isAdmin();
+      }
+
+      // ---------- device sessions (login slots + heartbeat) ----------
+      match /devices/{deviceId} {
+        function deviceOk(d) {
+          return d.keys().hasOnly(['platform', 'lastSeen'])
+              && (d.get('platform', null) == null
+                  || (d.get('platform', '') is string
+                      && d.get('platform', '').size() <= 20))
+              && d.get('lastSeen', null) is int
+              && d.get('lastSeen', 0) >= 0
+              && d.get('lastSeen', 0) <= nowMs() + 7 * 24 * 3600 * 1000;
+        }
+
+        allow read: if isOwner(vendorId) || isAdmin();
+        allow create: if (isOwner(vendorId) || isAdmin())
+                      && deviceOk(request.resource.data);
+        // Heartbeat merges only 'lastSeen'.
+        allow update: if (isOwner(vendorId) || isAdmin())
+                      && changed().hasOnly(['platform', 'lastSeen'])
+                      && deviceOk(request.resource.data);
+        allow delete: if isOwner(vendorId) || isAdmin();
+      }
+
+      // ---------- categories (16:9 thumbnail) ----------
+      match /categories/{docId} {
+        function categoryOk(d) {
+          return d.keys().hasOnly(['name', 'photoBase64', 'sortIndex',
+                                   'deleted', 'updatedAt'])
+              && shortStr(d, 'name', 80)
+              && photoOk(d, 'photoBase64')
+              && d.get('sortIndex', null) is int
+              && d.get('sortIndex', 0) >= 0
+              && d.get('sortIndex', 0) <= 1000000
+              && d.get('deleted', null) is bool
+              && d.get('updatedAt', null) is int
+              && d.get('updatedAt', 0) > 0
+              && d.get('updatedAt', 0) <= maxTs();
+        }
+
+        allow read: if isOwner(vendorId) || isAdmin();
+        allow create, update: if (isOwner(vendorId) || isAdmin())
+                              && categoryOk(request.resource.data);
+        // Catalog deletes are SOFT (the 'deleted' flag) - never a hard
+        // document delete, so history is always recoverable.
+        allow delete: if isAdmin();
+      }
+
+      // ---------- subcategories (1:1 thumbnail) ----------
+      match /subcategories/{docId} {
+        function subcategoryOk(d) {
+          return d.keys().hasOnly(['categoryId', 'name', 'photoBase64',
+                                   'sortIndex', 'deleted', 'updatedAt'])
+              && shortStr(d, 'categoryId', 64)
+              && shortStr(d, 'name', 80)
+              && photoOk(d, 'photoBase64')
+              && d.get('sortIndex', null) is int
+              && d.get('sortIndex', 0) >= 0
+              && d.get('sortIndex', 0) <= 1000000
+              && d.get('deleted', null) is bool
+              && d.get('updatedAt', null) is int
+              && d.get('updatedAt', 0) > 0
+              && d.get('updatedAt', 0) <= maxTs();
+        }
+
+        allow read: if isOwner(vendorId) || isAdmin();
+        allow create, update: if (isOwner(vendorId) || isAdmin())
+                              && subcategoryOk(request.resource.data);
+        allow delete: if isAdmin();
+      }
+
+      // ---------- products ----------
+      match /products/{docId} {
+        function productOk(d) {
+          return d.keys().hasOnly(
+                   ['subcategoryId', 'name', 'rate', 'sizes', 'variants',
+                    'variantQty', 'stockOutVariants', 'photoBase64',
+                    'stockOut', 'deleted', 'updatedAt'])
+              && shortStr(d, 'subcategoryId', 64)
+              && shortStr(d, 'name', 120)
+              && d.get('rate', null) is number
+              && d.get('rate', -1) >= 0
+              && d.get('rate', 0) <= 1000000000
+              && d.get('sizes', null) is list
+              && d.get('sizes', []).size() <= 50
+              && d.get('variants', null) is list
+              && d.get('variants', []).size() <= 50
+              && d.get('variantQty', null) is map
+              && d.get('variantQty', {}).size() <= 60
+              && d.get('stockOutVariants', null) is list
+              && d.get('stockOutVariants', []).size() <= 50
+              && photoOk(d, 'photoBase64')
+              && d.get('stockOut', null) is bool
+              && d.get('deleted', null) is bool
+              && d.get('updatedAt', null) is int
+              && d.get('updatedAt', 0) > 0
+              && d.get('updatedAt', 0) <= maxTs();
+        }
+
+        allow read: if isOwner(vendorId) || isAdmin();
+        allow create, update: if (isOwner(vendorId) || isAdmin())
+                              && productOk(request.resource.data);
+        allow delete: if isAdmin();
+      }
+
+      // ---------- orders (+ line items) ----------
+      match /orders/{orderId} {
+        function orderOk(d) {
+          return d.keys().hasOnly(
+                   ['customerName', 'shopName', 'city', 'address', 'mobile',
+                    'note', 'status', 'total', 'itemsCount', 'createdAt',
+                    'updatedAt'])
+              && shortStr(d, 'customerName', 120)
+              && shortStr(d, 'shopName', 120)
+              && (d.get('city', null) == null
+                  || (d.get('city', '') is string
+                      && d.get('city', '').size() <= 80))
+              && (d.get('address', null) == null
+                  || (d.get('address', '') is string
+                      && d.get('address', '').size() <= 300))
+              && shortStr(d, 'mobile', 20)
+              && (d.get('note', null) == null
+                  || (d.get('note', '') is string
+                      && d.get('note', '').size() <= 500))
+              && d.get('status', null) in ['new', 'packed']
+              && d.get('total', null) is number
+              && d.get('total', -1) >= 0
+              && d.get('total', 0) <= 1000000000
+              && d.get('itemsCount', null) is int
+              && d.get('itemsCount', -1) >= 0
+              && d.get('createdAt', null) is int
+              && d.get('createdAt', 0) >= 0
+              && d.get('createdAt', 0) <= maxTs()
+              && d.get('updatedAt', null) is int
+              && d.get('updatedAt', 0) > 0
+              && d.get('updatedAt', 0) <= maxTs();
+        }
+
+        allow read: if isOwner(vendorId) || isAdmin();
+        allow create, update: if (isOwner(vendorId) || isAdmin())
+                              && orderOk(request.resource.data);
+        allow delete: if isAdmin();
+
+        // Line items of each order.
+        match /items/{itemId} {
+          function itemOk(d) {
+            return d.keys().hasOnly(
+                     ['productId', 'name', 'rate', 'size', 'variant',
+                      'qty', 'photoBase64'])
+                && shortStr(d, 'productId', 64)
+                && shortStr(d, 'name', 120)
+                && d.get('rate', null) is number
+                && d.get('rate', -1) >= 0
+                && d.get('rate', 0) <= 1000000000
+                && (d.get('size', null) == null
+                    || (d.get('size', '') is string
+                        && d.get('size', '').size() <= 80))
+                && (d.get('variant', null) == null
+                    || (d.get('variant', '') is string
+                        && d.get('variant', '').size() <= 80))
+                && d.get('qty', null) is int
+                && d.get('qty', 0) >= 1
+                && d.get('qty', 0) <= 100000
+                && photoOk(d, 'photoBase64');
+          }
+
+          allow read: if isOwner(vendorId) || isAdmin();
+          allow create, update: if (isOwner(vendorId) || isAdmin())
+                                && itemOk(request.resource.data);
+          allow delete: if isAdmin();
+        }
+      }
+
+      // Everything else under vendors/{vendorId} stays denied.
     }
 
     // App-wide OTA update config - read-only for logged-in users.

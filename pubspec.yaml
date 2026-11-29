@@ -1,7 +1,7 @@
 name: outlet
 description: "OUTLET - offline-first catalog, order-taking and godown order-packing app for vendors."
 publish_to: "none"
-version: 1.0.22+26
+version: 1.0.23+27
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

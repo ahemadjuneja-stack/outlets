@@ -4,22 +4,21 @@ import 'package:razorpay_flutter/razorpay_flutter.dart';
 
 /// Razorpay subscription integration - CODE READY FOR SETUP.
 ///
-/// Setup steps (once app security is finalized):
+/// Setup steps:
 ///   1. Create the subscription plan in the Razorpay dashboard
 ///      (Subscriptions -> Plans) and copy its id into [kSubscriptionId].
 ///   2. Copy your Razorpay Key Id (Settings -> API Keys) into [kKeyId].
 ///      Use the TEST key first, then switch to LIVE.
-///   3. That's it - `openSubscription()` becomes active automatically
-///      ([isConfigured] flips to true) and the "Renew Online" button
-///      appears on the blocked subscription screen.
+///   3. Set up a Razorpay WEBHOOK (Dashboard -> Settings -> Webhooks)
+///      pointing at a small Cloud Function that verifies the signature
+///      and activates `vendors/{uid}/account/main` with the Admin SDK.
 ///
-/// On successful payment the account doc
-/// `vendors/{uid}/account/main` is activated for 30 days.
-///
-/// NOTE: a production setup should move the `key` to a backend and
-/// verify the payment signature server-side (Razorpay webhooks) before
-/// activating the account - that is exactly why this stays disabled
-/// until "app security is finalized".
+/// SECURITY (since v1.0.23): the Firestore rules no longer allow the
+/// CLIENT to write subscription fields (isActive / expiryDate / plan).
+/// The client-side success callback alone can NOT activate an account
+/// any more - only the verified webhook (or the admin console) can.
+/// [openSubscription] therefore reports a successful checkout and the
+/// account is activated server-side within a few minutes.
 class RazorpayService {
   /// Razorpay Key Id. Replace with your real key to activate checkout.
   static const String kKeyId = 'rzp_test_REPLACE_WITH_YOUR_KEY';
@@ -47,7 +46,7 @@ class RazorpayService {
     void Function(String message)? onError,
   }) {
     if (!isConfigured) {
-      onError?.call('Razorpay is not configured yet. Replace the key id in RazorpayService.');
+      onError?.call('Online renewal is not available yet. Please contact support to renew.');
       return;
     }
     _pendingUid = uid;
@@ -70,7 +69,10 @@ class RazorpayService {
     try {
       _razorpay!.open(options);
     } catch (e) {
-      onError?.call('Could not open Razorpay checkout: $e');
+      // Never surface the raw exception to the vendor - log it for
+      // debugging (debug builds only) and show a clean message.
+      debugPrint('[razorpay] open failed: $e');
+      onError?.call('Could not open the payment checkout. Please try again.');
     }
   }
 
@@ -82,36 +84,65 @@ class RazorpayService {
   static void _handleSuccess(PaymentSuccessResponse response) {
     final uid = _pendingUid;
     if (uid != null) {
-      _activateAccount(uid, response.paymentId);
+      _recordPayment(uid, response.paymentId);
     }
     _onSuccess?.call();
   }
 
   static void _handleError(PaymentFailureResponse response) {
-    _onError?.call('Payment failed. ${response.message ?? ''}');
+    _onError?.call('Payment failed. ${response.message ?? 'Please try again.'}');
   }
 
   static void _handleExternalWallet(ExternalWalletResponse response) {
     _onError?.call('External wallet selected: ${response.walletName}');
   }
 
-  /// Activates vendors/{uid}/account/main for [kPlanDays] days.
-  /// Production note: the signature should be verified server-side
-  /// (webhook) before this write is trusted.
-  static Future<void> _activateAccount(String uid, String? paymentId) async {
+  /// Records the payment attempt on the account doc (read-only for the
+  /// vendor, visible to the admin console / webhook).
+  ///
+  /// The actual ACTIVATION (isActive / expiryDate / plan) is done
+  /// server-side by the Razorpay webhook after signature verification -
+  /// the client success callback is not trusted for that, and the
+  /// Firestore rules (v1.0.23+) block client writes to those fields.
+  /// Duplicate guard: if the account is already active well past the
+  /// payment window (25+ days left), the write is skipped so a repeated
+  /// callback can never double-process.
+  static Future<void> _recordPayment(String uid, String? paymentId) async {
     try {
       final now = DateTime.now().millisecondsSinceEpoch;
-      await FirebaseFirestore.instance
-          .doc('vendors/$uid/account/main')
-          .set({
-        'isActive': true,
-        'expiryDate': now + kPlanDays * 24 * 3600 * 1000,
-        'plan': 'online',
-        'updatedAt': now,
+      final ref = FirebaseFirestore.instance.doc('vendors/$uid/account/main');
+
+      // Duplicate / stale-callback guard: nothing to do when the
+      // subscription is already active with plenty of time left.
+      final snap = await ref.get();
+      if (snap.exists) {
+        final isActive = snap.data()?['isActive'] == true;
+        final expiry = ((snap.data()?['expiryDate'] as num?) ?? 0).toInt();
+        if (isActive && expiry > now + (kPlanDays - 5) * 24 * 3600 * 1000) {
+          return; // Already activated - ignore the duplicate callback.
+        }
+      }
+
+      // PaymentId trail only (allowed by rules); subscription fields
+      // are intentionally NOT written from the client.
+      await ref.set({
         if (paymentId != null) 'lastPaymentId': paymentId,
+        'lastPaymentAt': now,
       }, SetOptions(merge: true));
+    } on FirebaseException catch (e) {
+      // Expected on the locked-down rules if a webhook is not set up
+      // yet: the payment itself still succeeded at Razorpay.
+      debugPrint('[razorpay] record failed (${e.code})');
+      _onError?.call(
+          'Payment received. Your subscription will be activated in a few '
+          'minutes - if it is not, contact support with your payment '
+          'confirmation.');
     } catch (_) {
-      _onError?.call('Payment done, but the account could not be updated. Contact support.');
+      debugPrint('[razorpay] record failed (offline?)');
+      _onError?.call(
+          'Payment received. Your subscription will be activated in a few '
+          'minutes - if it is not, contact support with your payment '
+          'confirmation.');
     }
   }
 }
