@@ -1,0 +1,32 @@
+# OUTLET release key fingerprints (auto-generated)
+
+Package: $(grep applicationId android/app/build.gradle || true)
+
+```
+Alias name: outlet
+Creation date: Nov 26, 2026
+Entry type: PrivateKeyEntry
+Certificate chain length: 1
+Certificate[1]:
+Owner: CN=OUTLET Release, OU=Outlets, O=ahemadjuneja-stack, L=Mumbai, ST=MH, C=IN
+Issuer: CN=OUTLET Release, OU=Outlets, O=ahemadjuneja-stack, L=Mumbai, ST=MH, C=IN
+Serial number: 8f9b313834f8dc45
+Valid from: Thu Nov 26 10:22:16 UTC 2026 until: Mon Nov 20 10:22:16 UTC 2051
+Certificate fingerprints:
+	 SHA1: 46:DC:DA:50:A6:A1:6F:F2:62:48:86:D4:B4:CB:57:4D:24:F2:D4:A9
+	 SHA256: E0:B8:2D:3F:52:AA:2B:5F:0F:D7:21:37:87:62:44:5C:9A:A3:61:F1:04:28:91:60:DF:99:37:2A:D6:1C:6F:A1
+Signature algorithm name: SHA384withRSA
+Subject Public Key Algorithm: 2048-bit RSA key
+Version: 3
+
+Extensions: 
+
+#1: ObjectId: 2.5.29.14 Criticality=false
+SubjectKeyIdentifier [
+KeyIdentifier [
+0000: 6A B4 CD FA 1B 50 F0 83   88 BD 5C 25 60 43 02 1C  j....P....\%`C..
+0010: 46 74 B6 68                                        Ft.h
+]
+]
+
+```
