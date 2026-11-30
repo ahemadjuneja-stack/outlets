@@ -1,11 +1,23 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/device_session.dart';
 import '../data/local_db.dart';
 import '../data/sync_service.dart';
+
+/// Vendor profile collected at registration (name / city / phone) so the
+/// admin console knows who is who - not just an email string.
+class VendorProfile {
+  final String name;
+  final String city;
+  final String phone;
+  const VendorProfile({required this.name, required this.city, required this.phone});
+
+  Map<String, dynamic> toMap() => {'name': name, 'city': city, 'phone': phone};
+}
 
 /// Real Firebase email/password auth. There is no demo mode - the app only
 /// works with a real vendor account. The session is cached so the app keeps
@@ -24,6 +36,9 @@ class AuthProvider extends ChangeNotifier {
     return _authInstance;
   }
 
+  /// GoogleSignIn.initialize() must run exactly once per app launch.
+  static bool _gsiInitialized = false;
+
   User? _user;
   bool _offlineSession = false;
   bool _restoring = true;
@@ -40,6 +55,14 @@ class AuthProvider extends ChangeNotifier {
   /// Signed-in email (kept across offline restores) - used for admin
   /// access checks on the Settings screen.
   String? get email => _user?.email ?? _cachedEmail;
+
+  /// True when the signed-in user is ONLINE but their email is still
+  /// unverified. The root gate blocks the app on the Verify Email screen
+  /// while this is true - a fake/unverifiable email can no longer get in.
+  /// (Offline sessions keep working: Firebase already persisted the
+  /// verified flag at sign-in time.)
+  bool get needsEmailVerification =>
+      _user != null && !_offlineSession && !_user!.emailVerified;
 
   Future<void> restore() async {
     try {
@@ -114,11 +137,17 @@ class AuthProvider extends ChangeNotifier {
       );
       _user = cred.user;
       _offlineSession = false;
+      // Unverified sign-ins are accepted at Firebase level, but the root
+      // Verify Email gate keeps them OUT of the app until they verify.
+      try {
+        await _user!.reload();
+        _user = _auth?.currentUser ?? _user;
+      } catch (_) {}
       await _ensureVendorOwnsDevice(_user!.uid);
       await _cacheUid(_user?.uid, _user?.email);
       // Stamp the login email on the account doc so the admin console
       // can list every vendor by email.
-      await _stampAccountEmail(_user!.uid, email.trim().toLowerCase());
+      await _stampProfile(_user!.uid, email.trim().toLowerCase(), null);
       return null;
     } on FirebaseAuthException catch (e) {
       return _authMessage(e);
@@ -130,7 +159,13 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  Future<String?> register(String email, String password) async {
+  /// Registration with a real profile (name / city / phone / email).
+  /// The account is created but NOT let into the app yet: Firebase sends
+  /// a verification email and the Verify Email gate stays up until the
+  /// vendor taps the link in it. Fake emails never receive that link,
+  /// so they can never get past the gate.
+  Future<String?> register(
+      VendorProfile profile, String email, String password) async {
     final auth = _auth;
     if (auth == null) return _configError();
     busy = true;
@@ -144,13 +179,119 @@ class AuthProvider extends ChangeNotifier {
       _offlineSession = false;
       await _ensureVendorOwnsDevice(_user!.uid);
       await _cacheUid(_user?.uid, _user?.email);
+      try {
+        await _user!.updateDisplayName(profile.name);
+      } catch (_) {}
+      // The verification email - this is the "OTP" the vendor receives.
+      try {
+        await _user!.sendEmailVerification();
+      } catch (_) {}
       await _ensureAccountDoc(_user!.uid);
-      await _stampAccountEmail(_user!.uid, email.trim().toLowerCase());
+      await _stampProfile(_user!.uid, email.trim().toLowerCase(), profile);
+      return null;
+    } on FirebaseAuthException catch (e) {
+      // Signup failed: make sure no half-session lingers in the cache.
+      try {
+        await auth.signOut();
+      } catch (_) {}
+      _user = null;
+      await _cacheUid(null);
+      return _authMessage(e);
+    } catch (_) {
+      return 'Could not reach Firebase. Check your internet connection.';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Re-sends the verification email from the Verify Email screen.
+  Future<String?> resendVerification() async {
+    final user = _user;
+    if (user == null) return 'Not signed in.';
+    try {
+      await user.sendEmailVerification();
       return null;
     } on FirebaseAuthException catch (e) {
       return _authMessage(e);
     } catch (_) {
-      return 'Could not reach Firebase. Check your internet connection.';
+      return 'Could not send the email. Check your internet connection.';
+    }
+  }
+
+  /// "I've tapped the link" - reloads the Firebase user; if the email is
+  /// now verified the gate opens by itself (notifyListeners).
+  Future<bool> checkVerification() async {
+    final user = _user;
+    if (user == null) return false;
+    try {
+      await user.reload();
+      _user = _auth?.currentUser ?? user;
+      notifyListeners();
+      return _user?.emailVerified ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// One-tap Google sign-in. Google accounts are verified by definition,
+  /// so this path never sees the Verify Email gate. Falls back with a
+  /// clean message when Google Sign-In is not set up yet (missing SHA
+  /// fingerprint in Firebase / Google provider disabled).
+  Future<String?> signInWithGoogle() async {
+    final auth = _auth;
+    if (auth == null) return _configError();
+    busy = true;
+    notifyListeners();
+    try {
+      final gsi = GoogleSignIn.instance;
+      // v7: initialize() must be awaited exactly once per app run.
+      if (!_gsiInitialized) {
+        await gsi.initialize();
+        _gsiInitialized = true;
+      }
+      final GoogleSignInAccount account;
+      try {
+        // v7 API: authenticate() throws instead of returning null.
+        account = await gsi.authenticate();
+      } on GoogleSignInException catch (e) {
+        final code = e.code.name.toLowerCase();
+        if (code.contains('cancel')) return null; // user closed the picker
+        rethrow;
+      }
+      // v7 API: authentication is a synchronous property.
+      final idToken = account.authentication.idToken;
+      if (idToken == null || idToken.isEmpty) {
+        return 'Google Sign-In setup incomplete. Please use email and password.';
+      }
+      final cred = await auth.signInWithCredential(
+        GoogleAuthProvider.credential(idToken: idToken),
+      );
+      _user = cred.user;
+      _offlineSession = false;
+      await _ensureVendorOwnsDevice(_user!.uid);
+      await _cacheUid(_user?.uid, _user?.email);
+      await _ensureAccountDoc(_user!.uid);
+      await _stampProfile(
+        _user!.uid,
+        (_user?.email ?? '').toLowerCase(),
+        VendorProfile(
+          name: _user?.displayName ?? account.displayName ?? '',
+          city: '',
+          phone: '',
+        ),
+      );
+      return null;
+    } on FirebaseAuthException catch (e) {
+      return _authMessage(e);
+    } catch (e) {
+      final s = e.toString();
+      if (s.contains('ApiException') || s.contains('DEVELOPER_ERROR') ||
+          s.contains('developer error') || s.contains('serverClientId') ||
+          s.contains('server client id')) {
+        return 'Google Sign-In setup incomplete. Please use email and password.';
+      }
+      return 'Google Sign-In failed. Please try email and password.';
     } finally {
       busy = false;
       notifyListeners();
@@ -206,15 +347,25 @@ class AuthProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Keeps the login email on vendors/{uid}/account/main (merge) so the
-  /// admin console can show who is who. Existing docs are untouched
-  /// apart from the email field.
-  Future<void> _stampAccountEmail(String uid, String email) async {
+  /// Keeps the login email + registration profile (name / city / phone)
+  /// on vendors/{uid}/account/main (merge) so the admin console can show
+  /// who is who. Existing docs are untouched apart from these fields.
+  /// [profile] may be null (plain sign-in: email stamp only).
+  Future<void> _stampProfile(
+      String uid, String email, VendorProfile? profile) async {
     try {
+      final data = <String, dynamic>{
+        'email': email,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      };
+      if (profile != null) {
+        if (profile.name.isNotEmpty) data['name'] = profile.name;
+        if (profile.city.isNotEmpty) data['city'] = profile.city;
+        if (profile.phone.isNotEmpty) data['phone'] = profile.phone;
+      }
       await FirebaseFirestore.instance
           .doc('vendors/$uid/account/main')
-          .set({'email': email, 'updatedAt': DateTime.now().millisecondsSinceEpoch},
-              SetOptions(merge: true));
+          .set(data, SetOptions(merge: true));
     } catch (_) {}
   }
 
