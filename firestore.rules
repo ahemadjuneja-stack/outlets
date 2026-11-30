@@ -74,10 +74,25 @@ service cloud.firestore {
       // verified Razorpay webhook / Cloud Function (Admin SDK bypasses
       // these rules).
       match /account/main {
+        // Registration profile (name / city / phone) - collected on the
+        // new Register screen, stamped alongside the login email.
+        function profileOk(d) {
+          return (d.get('name', null) == null
+                  || (d.get('name', '') is string
+                      && d.get('name', '').size() <= 120))
+              && (d.get('city', null) == null
+                  || (d.get('city', '') is string
+                      && d.get('city', '').size() <= 80))
+              && (d.get('phone', null) == null
+                  || (d.get('phone', '') is string
+                      && d.get('phone', '').size() <= 20));
+        }
+
         function trialCreateOk(d) {
           return d.keys().hasOnly(
                    ['isActive', 'expiryDate', 'maxDevices', 'plan',
-                    'createdAt', 'updatedAt'])
+                    'createdAt', 'updatedAt', 'email', 'name', 'city', 'phone'])
+              && profileOk(d)
               && d.get('isActive', null) == true
               && d.get('plan', null) == 'trial'
               && d.get('maxDevices', null) == 2
@@ -92,12 +107,15 @@ service cloud.firestore {
 
         allow read: if isOwner(vendorId) || isAdmin();
         allow create: if isOwner(vendorId) && trialCreateOk(request.resource.data);
-        // Owner: stamping the login email + leaving a read-only payment
+        // Owner: stamping the login email + registration profile
+        // (name / city / phone) + leaving a read-only payment
         // trail (lastPaymentId/lastPaymentAt). These fields can NEVER
         // activate or extend a subscription - only the webhook/admin can.
         allow update: if isOwner(vendorId)
                       && changed().hasOnly(
-                           ['email', 'updatedAt', 'lastPaymentId', 'lastPaymentAt'])
+                           ['email', 'updatedAt', 'lastPaymentId', 'lastPaymentAt',
+                            'name', 'city', 'phone'])
+                      && profileOk(request.resource.data)
                       && (request.resource.data.get('email', null) == null
                           || (request.resource.data.get('email', '') is string
                               && request.resource.data.get('email', '').size() <= 200))

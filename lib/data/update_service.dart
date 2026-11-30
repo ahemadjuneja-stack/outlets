@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
+import '../widgets/common.dart';
 import 'crash_reporter.dart';
 import 'remote_config_service.dart';
 
@@ -37,17 +38,19 @@ class AppUpdate {
 ///
 /// Sources (in order):
 ///   1. GitHub Releases API of the PUBLIC source repo. The old
-///      `outlet-updates` mirror repo no longer exists; the source repo
+///      `outlet-updates` mirror repo was deleted; the source repo
 ///      itself is public now, so the app (which has no token) can read
 ///      its releases directly - one less moving part, no mirror to
 ///      break.
 ///      https://api.github.com/repos/ahemadjuneja-stack/outlets/releases/latest
 ///   2. Firestore `app_config/version` (manual fallback)
 ///
-/// Checks happen automatically: on app start, every ~12 minutes while the
-/// app is open, and every time the app comes back from the background
-/// (Blinkit/WhatsApp-style silent delivery). The APK is pre-downloaded
-/// quietly in the background, so the user usually just taps Install.
+/// Checks happen automatically: on app open (even before login), after
+/// login, every ~12 minutes while the app is open, and every time the
+/// app comes back from the background. The APK is pre-downloaded
+/// quietly in the background, and the update prompt is a BLOCKING
+/// full-screen gate with a single "Update" button - a newer version
+/// must be installed before the app is used again.
 class UpdateService {
   /// PUBLIC source repo - releases are readable without any token. The
   /// old mirror repo (`outlet-updates`) was deleted, which silently
@@ -55,8 +58,9 @@ class UpdateService {
   static const String _ghLatest =
       'https://api.github.com/repos/ahemadjuneja-stack/outlets/releases/latest';
 
-  /// Guards so we never stack two update dialogs / two downloads.
+  /// Guards so we never stack two update gates / two downloads.
   static bool _busy = false;
+  static bool gateVisible = false;
 
   /// ETag cache: 304 responses cost nothing against GitHub's rate limit,
   // so the frequent automatic checks are essentially free.
@@ -186,7 +190,7 @@ class UpdateService {
   }
 
   /// Silently downloads the APK into the app documents folder.
-  /// Returns the local path on success (null on any failure - the dialog
+  /// Returns the local path on success (null on any failure - the gate
   /// will then offer a normal download instead).
   static Future<String?> preDownload(AppUpdate u) async {
     try {
@@ -236,11 +240,13 @@ class UpdateService {
 }
 
 /// Automatic (background) check: looks for a newer build, silently
-/// pre-downloads the APK, then shows a ready-to-install prompt.
-/// Called on app start, periodically and on app resume - safe to call
-/// repeatedly, it never stacks dialogs.
-Future<void> backgroundUpdateCheck(BuildContext context, {bool forceRefresh = false}) async {
-  if (UpdateService._busy) return;
+/// pre-downloads the APK, then shows the BLOCKING update gate - a
+/// full screen with a single Update button that cannot be skipped.
+/// Called on app open, after login, periodically and on app resume -
+/// safe to call repeatedly, it never stacks gates.
+Future<void> backgroundUpdateCheck(BuildContext context,
+    {bool forceRefresh = false}) async {
+  if (UpdateService._busy || UpdateService.gateVisible) return;
   UpdateService._busy = true;
   try {
     final update = await CrashReporter.guard('ota',
@@ -248,14 +254,20 @@ Future<void> backgroundUpdateCheck(BuildContext context, {bool forceRefresh = fa
     if (update == null) return;
     await UpdateService.preDownload(update); // silent, ignore failures
     if (!context.mounted) return;
-    await showDialog(
-      context: context,
-      barrierDismissible: !update.forceUpdate,
-      builder: (_) => _UpdateDialog(update: update),
-    );
+    _openGate(context, update);
   } finally {
     UpdateService._busy = false;
   }
+}
+
+void _openGate(BuildContext context, AppUpdate update) {
+  UpdateService.gateVisible = true;
+  Navigator.of(context, rootNavigator: true)
+      .push(MaterialPageRoute(
+    fullscreenDialog: true,
+    builder: (_) => UpdateGateScreen(update: update),
+  ))
+      .whenComplete(() => UpdateService.gateVisible = false);
 }
 
 /// Manual check from the Godown menu - bypasses the ETag cache so it
@@ -263,15 +275,19 @@ Future<void> backgroundUpdateCheck(BuildContext context, {bool forceRefresh = fa
 Future<void> checkForUpdateAndPrompt(BuildContext context) =>
     backgroundUpdateCheck(context, forceRefresh: true);
 
-class _UpdateDialog extends StatefulWidget {
+/// Full-screen, non-dismissible update gate. The ONLY way forward is
+/// installing the new version: one big "Update" button. The APK is
+/// already pre-downloaded in the background, so the tap usually goes
+/// straight to the Android installer.
+class UpdateGateScreen extends StatefulWidget {
   final AppUpdate update;
-  const _UpdateDialog({required this.update});
+  const UpdateGateScreen({super.key, required this.update});
 
   @override
-  State<_UpdateDialog> createState() => _UpdateDialogState();
+  State<UpdateGateScreen> createState() => _UpdateGateScreenState();
 }
 
-class _UpdateDialogState extends State<_UpdateDialog> {
+class _UpdateGateScreenState extends State<UpdateGateScreen> {
   bool _busy = false;
   double? _progress;
   String? _error;
@@ -285,7 +301,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     });
   }
 
-  Future<void> _downloadAndInstall() async {
+  Future<void> _update() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -320,10 +337,18 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       final result = await OpenFilex.open(savePath);
       if (result.type != ResultType.done && mounted) {
         setState(() => _error =
-            "${result.message}\n\nIf Android says the app can't be installed, uninstall the old OUTLET once and install this update - after that, every future update installs directly over the app (login and data stay safe).");
+            "Android refused to open the installer. Tap Update again - or if it still fails, uninstall OUTLET once and install this update (login and data stay safe in the cloud).");
+      } else if (mounted) {
+        // Installer opened - the user is now in the Android installer
+        // flow. Keep the gate up: if they cancel, they land right back
+        // here with the Update button ready to tap again.
+        setState(() => _preDownloaded = true);
       }
-    } catch (e) {
-      if (mounted) setState(() => _error = 'Download failed. Check internet and try again.');
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error =
+            'Download failed. Check internet and tap Update again.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -333,61 +358,102 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   Widget build(BuildContext context) {
     final u = widget.update;
     return PopScope(
-      canPop: !u.forceUpdate,
-      child: AlertDialog(
-        title: Text(u.forceUpdate ? 'Update Required' : 'New Update Available'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Version ${u.versionName.isEmpty ? u.versionCode : u.versionName}',
-              style: const TextStyle(color: AppColors.accent, fontWeight: FontWeight.w800, fontSize: 17),
-            ),
-            const SizedBox(height: 10),
-            if (u.releaseNotes.isNotEmpty)
-              Text(u.releaseNotes, style: const TextStyle(fontSize: 15, height: 1.4)),
-            const SizedBox(height: 10),
-            const Text(
-              'Your data, orders and photos stay safe - no uninstall needed.',
-              style: TextStyle(color: AppColors.textDim, fontSize: 13.5),
-            ),
-            if (_busy) ...[
-              const SizedBox(height: 16),
-              LinearProgressIndicator(
-                value: _progress,
-                backgroundColor: AppColors.surface2,
-                color: AppColors.accent,
+      // The gate cannot be dismissed: a newer version must be installed.
+      canPop: false,
+      child: Scaffold(
+        backgroundColor: AppColors.bg,
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 28),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 14),
+                  const BrandMark(height: 44),
+                  const SizedBox(height: 30),
+                  Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.system_update_alt,
+                        size: 50, color: AppColors.accent),
+                  ),
+                  const SizedBox(height: 26),
+                  const Text(
+                    'New Update Available',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Version ${u.versionName.isEmpty ? u.versionCode : u.versionName}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: AppColors.accent,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 17),
+                  ),
+                  const SizedBox(height: 14),
+                  if (u.releaseNotes.isNotEmpty)
+                    Text(
+                      u.releaseNotes,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 14.5, height: 1.45, color: AppColors.textDim),
+                    ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Your data, orders and photos stay safe - no uninstall needed.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: AppColors.textDim, fontSize: 13.5, height: 1.4),
+                  ),
+                  const SizedBox(height: 28),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _update,
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                    ),
+                    icon: _busy
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                                color: AppColors.onAccent, strokeWidth: 3),
+                          )
+                        : const Icon(Icons.download_done_outlined),
+                    label: Text(
+                      _busy
+                          ? (_progress == null
+                              ? 'Starting download...'
+                              : 'Downloading ${(_progress! * 100).toStringAsFixed(0)}%')
+                          : 'Update New Version',
+                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  if (_busy) ...[
+                    const SizedBox(height: 14),
+                    LinearProgressIndicator(
+                      value: _progress,
+                      backgroundColor: AppColors.surface2,
+                      color: AppColors.accent,
+                    ),
+                  ],
+                  if (_error != null) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AppColors.danger, fontSize: 14, height: 1.4),
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                _progress == null
-                    ? 'Starting download...'
-                    : 'Downloading ${(_progress! * 100).toStringAsFixed(0)}%',
-                style: const TextStyle(fontSize: 13.5, color: AppColors.textDim),
-              ),
-            ],
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Text(_error!, style: const TextStyle(color: AppColors.danger, fontSize: 14)),
-            ],
-          ],
-        ),
-        actions: [
-          if (!u.forceUpdate && !_busy)
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Later'),
             ),
-          FilledButton(
-            onPressed: _busy ? null : _downloadAndInstall,
-            child: Text(_busy
-                ? 'Downloading...'
-                : _preDownloaded
-                    ? 'Install Now'
-                    : 'Download & Install'),
           ),
-        ],
+        ),
       ),
     );
   }

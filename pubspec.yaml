@@ -1,7 +1,7 @@
 name: outlet
 description: "OUTLET - offline-first catalog, order-taking and godown order-packing app for vendors."
 publish_to: "none"
-version: 1.0.24+28
+version: 1.0.25+29
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -18,6 +18,11 @@ dependencies:
   firebase_remote_config: ^5.1.0
   # Automated crash / error reporting with feature tags
   firebase_crashlytics: ^4.1.0
+  # Google Sign-In: verified-email login in one tap (fake emails can no
+  # longer slip in - a Google account is verified by definition).
+  # Pinned: 7.1.x is the last line with the GoogleSignInAccount.authentication
+  # API used here for the Firebase credential.
+  google_sign_in: 7.1.0
 
   # Offline-first local storage (~75% offline)
   sqflite: ^2.3.3+1
