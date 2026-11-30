@@ -33,6 +33,7 @@ class RazorpayService {
       !kKeyId.contains('REPLACE') && !kSubscriptionId.contains('REPLACE');
 
   static Razorpay? _razorpay;
+  static bool _listenersAttached = false;
   static String? _pendingUid;
   static VoidCallback? _onSuccess;
   static void Function(String message)? _onError;
@@ -54,9 +55,16 @@ class RazorpayService {
     _onError = onError;
 
     _razorpay ??= Razorpay();
-    _razorpay!.on(Razorpay.EVENT_PAYMENT_SUCCESS, _handleSuccess);
-    _razorpay!.on(Razorpay.EVENT_PAYMENT_ERROR, _handleError);
-    _razorpay!.on(Razorpay.EVENT_EXTERNAL_WALLET, _handleExternalWallet);
+    // Listeners are registered exactly once for the singleton instance:
+    // registering on every open() stacked duplicate handlers, so one
+    // payment success fired the callbacks (and the Firestore trail
+    // write) multiple times.
+    if (!_listenersAttached) {
+      _razorpay!.on(Razorpay.EVENT_PAYMENT_SUCCESS, _handleSuccess);
+      _razorpay!.on(Razorpay.EVENT_PAYMENT_ERROR, _handleError);
+      _razorpay!.on(Razorpay.EVENT_EXTERNAL_WALLET, _handleExternalWallet);
+      _listenersAttached = true;
+    }
 
     var options = {
       'key': kKeyId,

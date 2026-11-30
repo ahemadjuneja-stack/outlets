@@ -16,8 +16,12 @@ service cloud.firestore {
     // Admin Console. Keep this list in sync with the Remote Config key
     // `admin_emails` (the app checks that list before showing the
     // console; these rules let the reads/writes through).
+    // SECURITY: email_verified must be true - email/password signup is
+    // open, so WITHOUT this check anyone could register with the admin
+    // email (unverified) and get full admin rights from the rules.
     function isAdmin() {
       return signedIn()
+          && request.auth.token.email_verified == true
           && request.auth.token.email in ['ahemadjuneja@gmail.com'];
     }
 

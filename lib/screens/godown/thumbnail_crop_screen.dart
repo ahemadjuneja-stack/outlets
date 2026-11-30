@@ -538,8 +538,10 @@ class _CropFramePainter extends CustomPainter {
     for (final t in const [1 / 3, 2 / 3]) {
       canvas.drawLine(Offset(size.width * t, 0),
           Offset(size.width * t, size.height), grid);
+      // Horizontal line: full width (it used to stop at size.width * t,
+      // so the thirds lines were cut short).
       canvas.drawLine(Offset(0, size.height * t),
-          Offset(size.width * t, size.height), grid);
+          Offset(size.width, size.height * t), grid);
     }
     // Frame outline.
     final outline = Paint()

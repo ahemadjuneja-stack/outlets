@@ -149,7 +149,20 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   Widget build(BuildContext context) {
     final o = _current();
     if (o == null) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator(color: AppColors.accent)));
+      // The order vanished (e.g. purged by the 31-day history cleanup):
+      // show a clear not-found state instead of an endless spinner.
+      if (_items == null) {
+        return const Scaffold(
+            body: Center(child: CircularProgressIndicator(color: AppColors.accent)));
+      }
+      return Scaffold(
+        appBar: AppBar(title: const Text('Order')),
+        body: const EmptyState(
+          icon: Icons.receipt_long_outlined,
+          title: 'Order not found',
+          subtitle: 'Orders are kept for 30 days - this one was removed\nautomatically after that.',
+        ),
+      );
     }
     final date = DateFormat('dd MMM yyyy, hh:mm a')
         .format(DateTime.fromMillisecondsSinceEpoch(o.createdAt));
