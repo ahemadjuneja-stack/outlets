@@ -6,8 +6,43 @@ import '../state/auth_provider.dart';
 import '../widgets/common.dart';
 import 'register_screen.dart';
 
-/// Vendor login: email + password, one-tap Google sign-in, or register a
-/// new account (name, city, phone, email - with email verification).
+/// Prominent white "Continue with Google" button - the primary entry
+/// action on the welcome screen (dark theme => a bright button reads
+/// as the main action without breaking the aesthetic).
+class _GoogleButton extends StatelessWidget {
+  final bool busy;
+  final VoidCallback onPressed;
+  const _GoogleButton({required this.busy, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      onPressed: busy ? null : onPressed,
+      style: OutlinedButton.styleFrom(
+        backgroundColor: Colors.white,
+        foregroundColor: const Color(0xFF20242B),
+        side: BorderSide.none,
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      icon: busy
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Text('G', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+      label: Text(
+        busy ? 'Signing in with Google...' : 'Continue with Google',
+        style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+      ),
+    );
+  }
+}
+
+/// Vendor login: one-tap Google sign-in (primary), or classic
+/// email + password. New vendors: register an account (name, owner,
+/// city, phone, email - with email verification).
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -48,6 +83,8 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _google() async {
+    // A cancelled Google dialog is NOT an error - stay silent. Only
+    // real failures (setup / network) surface a message.
     final err = await context.read<AuthProvider>().signInWithGoogle();
     if (err != null && mounted) _toast(err);
   }
@@ -107,6 +144,28 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 18),
                 ],
+                // PRIMARY action: one-tap Google (both new and returning
+                // vendors). Registered vendors fall straight into the
+                // app; brand-new vendors get the business setup screen.
+                _GoogleButton(busy: auth.busy, onPressed: _google),
+                const SizedBox(height: 12),
+                Text(
+                  'Registered vendor? Sign in below with email and password. New here? Continue with Google above - you will set up your outlet in one step.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 13, color: AppColors.textDim, height: 1.5),
+                ),
+                const SizedBox(height: 20),
+                Row(
+                  children: [
+                    const Expanded(child: Divider(color: AppColors.surface2)),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      child: Text('OR', style: TextStyle(fontSize: 13, color: AppColors.textDim)),
+                    ),
+                    const Expanded(child: Divider(color: AppColors.surface2)),
+                  ],
+                ),
+                const SizedBox(height: 20),
                 TextField(
                   controller: _email,
                   keyboardType: TextInputType.emailAddress,
@@ -145,24 +204,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 TextButton(
                   onPressed: auth.busy ? null : _forgotPassword,
                   child: const Text('Forgot Password?', style: TextStyle(fontSize: 15.5)),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    const Expanded(child: Divider(color: AppColors.surface2)),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      child: Text('OR', style: TextStyle(fontSize: 13, color: AppColors.textDim)),
-                    ),
-                    const Expanded(child: Divider(color: AppColors.surface2)),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                OutlinedButton.icon(
-                  onPressed: auth.busy ? null : _google,
-                  icon: const Text('G', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
-                  label: const Text('Continue with Google',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 ),
                 const SizedBox(height: 10),
                 TextButton(

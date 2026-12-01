@@ -10,6 +10,7 @@ import 'data/update_service.dart';
 import 'screens/catalog/cart_screen.dart';
 import 'screens/home_shell.dart';
 import 'screens/login_screen.dart';
+import 'screens/register_screen.dart';
 import 'screens/subscription_gate.dart';
 import 'screens/verify_email_screen.dart';
 import 'state/auth_provider.dart';
@@ -105,6 +106,12 @@ class _OutletAppState extends State<OutletApp> {
           // definition and offline sessions keep the persisted verified
           // state.
           if (auth.needsEmailVerification) return const VerifyEmailScreen();
+          // First-time Google sign-in (or a pre-profile vendor): collect
+          // the business profile BEFORE entering the app - an incomplete
+          // vendor is never dropped into an empty workspace.
+          if (auth.needsProfileSetup) {
+            return const RegisterScreen(mode: RegisterMode.googleSetup);
+          }
           return SubscriptionGate(child: const HomeShell());
         },
       ),

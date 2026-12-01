@@ -8,15 +8,27 @@ import '../data/device_session.dart';
 import '../data/local_db.dart';
 import '../data/sync_service.dart';
 
-/// Vendor profile collected at registration (name / city / phone) so the
-/// admin console knows who is who - not just an email string.
+/// Vendor profile collected at registration. [name] is the OUTLET /
+/// business name (what the admin console lists), [ownerName] the contact
+/// person, so the admin knows who is who - not just an email string.
 class VendorProfile {
   final String name;
+  final String ownerName;
   final String city;
   final String phone;
-  const VendorProfile({required this.name, required this.city, required this.phone});
+  const VendorProfile({
+    required this.name,
+    this.ownerName = '',
+    required this.city,
+    required this.phone,
+  });
 
-  Map<String, dynamic> toMap() => {'name': name, 'city': city, 'phone': phone};
+  Map<String, dynamic> toMap() => {
+        'name': name,
+        if (ownerName.isNotEmpty) 'ownerName': ownerName,
+        'city': city,
+        'phone': phone,
+      };
 }
 
 /// Real Firebase email/password auth. There is no demo mode - the app only
@@ -64,6 +76,15 @@ class AuthProvider extends ChangeNotifier {
   bool get needsEmailVerification =>
       _user != null && !_offlineSession && !_user!.emailVerified;
 
+  /// True while a signed-in ONLINE user has no saved business profile
+  /// yet (e.g. first-time Google sign-in, or a pre-profile vendor).
+  /// The root gate then shows the New User Registration screen instead of
+  /// dropping an unconfigured vendor straight into an empty workspace.
+  /// Offline sessions are never blocked by this flag.
+  bool _needsProfileSetup = false;
+  bool get needsProfileSetup =>
+      _user != null && !_offlineSession && _needsProfileSetup;
+
   Future<void> restore() async {
     try {
       _user = _auth?.currentUser;
@@ -79,6 +100,9 @@ class AuthProvider extends ChangeNotifier {
       // Online session restored - make sure the local cache still
       // belongs to this vendor.
       await _ensureVendorOwnsDevice(_user!.uid, prefs);
+      // Re-check profile completeness (a Google vendor who closed the
+      // app mid-setup opens straight back onto the setup screen).
+      await _refreshProfileSetupFlag();
     }
     _restoring = false;
     notifyListeners();
@@ -148,6 +172,9 @@ class AuthProvider extends ChangeNotifier {
       // Stamp the login email on the account doc so the admin console
       // can list every vendor by email.
       await _stampProfile(_user!.uid, email.trim().toLowerCase(), null);
+      // Pre-profile vendors (registered before profile collection) are
+      // routed to the setup screen after signing in.
+      await _refreshProfileSetupFlag();
       return null;
     } on FirebaseAuthException catch (e) {
       return _authMessage(e);
@@ -187,7 +214,12 @@ class AuthProvider extends ChangeNotifier {
         await _user!.sendEmailVerification();
       } catch (_) {}
       await _ensureAccountDoc(_user!.uid);
-      await _stampProfile(_user!.uid, email.trim().toLowerCase(), profile);
+      final ok = await _stampProfile(
+          _user!.uid, email.trim().toLowerCase(), profile);
+      // If the profile could NOT be saved (no internet / rules), the
+      // vendor is sent through the setup screen after verifying, so the
+      // profile is never silently lost.
+      _needsProfileSetup = !ok;
       return null;
     } on FirebaseAuthException catch (e) {
       // Signup failed: make sure no half-session lingers in the cache.
@@ -204,6 +236,14 @@ class AuthProvider extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  /// Google Sign-In accounts differ per build: until the Firebase
+  /// console has the release SHA-1 + a re-downloaded
+  /// google-services.json baked into the app, every Google attempt
+  /// fails (ApiException / empty idToken). One clear, non-technical
+  /// message covers that - the email+password path always works.
+  static const String _googleSetupMsg =
+      'Google Sign-In is not ready on this build yet. Please use email and password.';
 
   /// Re-sends the verification email from the Verify Email screen.
   Future<String?> resendVerification() async {
@@ -262,7 +302,7 @@ class AuthProvider extends ChangeNotifier {
       // v7 API: authentication is a synchronous property.
       final idToken = account.authentication.idToken;
       if (idToken == null || idToken.isEmpty) {
-        return 'Google Sign-In setup incomplete. Please use email and password.';
+        return _googleSetupMsg;
       }
       final cred = await auth.signInWithCredential(
         GoogleAuthProvider.credential(idToken: idToken),
@@ -272,30 +312,93 @@ class AuthProvider extends ChangeNotifier {
       await _ensureVendorOwnsDevice(_user!.uid);
       await _cacheUid(_user?.uid, _user?.email);
       await _ensureAccountDoc(_user!.uid);
+      // Login email only - the business profile is stamped AFTER the
+      // vendor fills the setup screen (first-time Google users).
       await _stampProfile(
-        _user!.uid,
-        (_user?.email ?? '').toLowerCase(),
-        VendorProfile(
-          name: _user?.displayName ?? account.displayName ?? '',
-          city: '',
-          phone: '',
-        ),
-      );
+          _user!.uid, (_user?.email ?? '').toLowerCase(), null);
+      // Registered vendors go straight into the app; brand-new Google
+      // users land on the business-profile setup screen instead of an
+      // empty workspace.
+      await _refreshProfileSetupFlag();
       return null;
     } on FirebaseAuthException catch (e) {
       return _authMessage(e);
+    } on GoogleSignInException catch (e) {
+      // Google-level failures BEFORE/AFTER the Firebase exchange:
+      // cancelled (silent), network, or anything else - never a raw
+      // SDK dump (it can contain internal details).
+      final code = e.code.name.toLowerCase();
+      if (code.contains('cancel')) return null;
+      if (code.contains('network') || code.contains('timeout')) {
+        return 'No internet connection. Connect and try again.';
+      }
+      return 'Google Sign-In failed. Please try again, or use email and password.';
     } catch (e) {
       final s = e.toString();
       if (s.contains('ApiException') || s.contains('DEVELOPER_ERROR') ||
           s.contains('developer error') || s.contains('serverClientId') ||
           s.contains('server client id')) {
-        return 'Google Sign-In setup incomplete. Please use email and password.';
+        return _googleSetupMsg;
+      }
+      if (s.contains('network') || s.contains('timeout')) {
+        return 'No internet connection. Connect and try again.';
       }
       return 'Google Sign-In failed. Please try email and password.';
     } finally {
       busy = false;
       notifyListeners();
     }
+  }
+
+  /// Finishes the New User Registration (setup) screen after a first-time
+  /// Google sign-in: saves the business profile and opens the app.
+  Future<String?> completeGoogleRegistration(VendorProfile profile) async {
+    final user = _user;
+    if (user == null) return 'Not signed in.';
+    busy = true;
+    notifyListeners();
+    try {
+      final ok = await _stampProfile(
+          user.uid, (user.email ?? '').toLowerCase(), profile);
+      if (!ok) {
+        return 'Could not save your profile. Check your internet connection and try again.';
+      }
+      _needsProfileSetup = false;
+      return null;
+    } catch (_) {
+      return 'Could not save your profile. Check your internet connection and try again.';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Re-reads vendors/{uid}/account/main and lifts the setup flag while
+  /// the saved profile is incomplete. Unreadable (offline / new doc)
+  /// never blocks the vendor.
+  Future<void> _refreshProfileSetupFlag() async {
+    final user = _user;
+    if (user == null) {
+      _needsProfileSetup = false;
+      return;
+    }
+    try {
+      final snap = await FirebaseFirestore.instance
+          .doc('vendors/${user.uid}/account/main')
+          .get(const GetOptions(source: Source.server));
+      _needsProfileSetup = snap.exists && !_profileComplete(snap.data());
+    } catch (_) {
+      // Offline / rules hiccup: do not lock the vendor out of the app.
+      _needsProfileSetup = false;
+    }
+  }
+
+  static bool _profileComplete(Map<String, dynamic>? d) {
+    if (d == null) return false;
+    bool filled(String key) => ((d[key] as String?) ?? '').trim().isNotEmpty;
+    // 'name' = outlet/business name. Pre-profile vendors (no fields)
+    // and brand-new Google users return false.
+    return filled('name') && filled('city') && filled('phone');
   }
 
   Future<String?> sendReset(String email) async {
@@ -317,6 +420,7 @@ class AuthProvider extends ChangeNotifier {
     // (the device doc lives under the vendor's own subtree).
     await DeviceSession.I.signOutCleanup(uid);
     await _cacheUid(null);
+    _needsProfileSetup = false;
     try {
       await _auth?.signOut();
     } catch (_) {}
@@ -347,11 +451,13 @@ class AuthProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Keeps the login email + registration profile (name / city / phone)
-  /// on vendors/{uid}/account/main (merge) so the admin console can show
-  /// who is who. Existing docs are untouched apart from these fields.
-  /// [profile] may be null (plain sign-in: email stamp only).
-  Future<void> _stampProfile(
+  /// Keeps the login email + registration profile (outlet name /
+  /// owner / city / phone) on vendors/{uid}/account/main (merge) so the
+  /// admin console can show who is who. Existing docs are untouched
+  /// apart from these fields. [profile] may be null (plain sign-in: email
+  /// stamp only). Returns false when the write failed, so callers can
+  /// re-route to the setup screen instead of silently losing the data.
+  Future<bool> _stampProfile(
       String uid, String email, VendorProfile? profile) async {
     try {
       final data = <String, dynamic>{
@@ -360,13 +466,17 @@ class AuthProvider extends ChangeNotifier {
       };
       if (profile != null) {
         if (profile.name.isNotEmpty) data['name'] = profile.name;
+        if (profile.ownerName.isNotEmpty) data['ownerName'] = profile.ownerName;
         if (profile.city.isNotEmpty) data['city'] = profile.city;
         if (profile.phone.isNotEmpty) data['phone'] = profile.phone;
       }
       await FirebaseFirestore.instance
           .doc('vendors/$uid/account/main')
           .set(data, SetOptions(merge: true));
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   String _configError() =>

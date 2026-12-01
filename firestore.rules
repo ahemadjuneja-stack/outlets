@@ -74,12 +74,16 @@ service cloud.firestore {
       // verified Razorpay webhook / Cloud Function (Admin SDK bypasses
       // these rules).
       match /account/main {
-        // Registration profile (name / city / phone) - collected on the
-        // new Register screen, stamped alongside the login email.
+        // Registration profile (outlet name / owner / city / phone) -
+        // collected on the Register / setup screens, stamped alongside
+        // the login email.
         function profileOk(d) {
           return (d.get('name', null) == null
                   || (d.get('name', '') is string
                       && d.get('name', '').size() <= 120))
+              && (d.get('ownerName', null) == null
+                  || (d.get('ownerName', '') is string
+                      && d.get('ownerName', '').size() <= 80))
               && (d.get('city', null) == null
                   || (d.get('city', '') is string
                       && d.get('city', '').size() <= 80))
@@ -91,7 +95,8 @@ service cloud.firestore {
         function trialCreateOk(d) {
           return d.keys().hasOnly(
                    ['isActive', 'expiryDate', 'maxDevices', 'plan',
-                    'createdAt', 'updatedAt', 'email', 'name', 'city', 'phone'])
+                    'createdAt', 'updatedAt', 'email', 'name', 'ownerName',
+                    'city', 'phone'])
               && profileOk(d)
               && d.get('isActive', null) == true
               && d.get('plan', null) == 'trial'
@@ -108,13 +113,13 @@ service cloud.firestore {
         allow read: if isOwner(vendorId) || isAdmin();
         allow create: if isOwner(vendorId) && trialCreateOk(request.resource.data);
         // Owner: stamping the login email + registration profile
-        // (name / city / phone) + leaving a read-only payment
+        // (name / ownerName / city / phone) + leaving a read-only payment
         // trail (lastPaymentId/lastPaymentAt). These fields can NEVER
         // activate or extend a subscription - only the webhook/admin can.
         allow update: if isOwner(vendorId)
                       && changed().hasOnly(
                            ['email', 'updatedAt', 'lastPaymentId', 'lastPaymentAt',
-                            'name', 'city', 'phone'])
+                            'name', 'ownerName', 'city', 'phone'])
                       && profileOk(request.resource.data)
                       && (request.resource.data.get('email', null) == null
                           || (request.resource.data.get('email', '') is string
