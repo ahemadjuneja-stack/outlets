@@ -61,7 +61,12 @@ jobs:
             echo "ERROR: KEY_ALIAS / KEY_PASSWORD / STORE_PASSWORD secrets are not all set."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/outlet-release.jks
+          # Strip a possible "KEYSTORE_BASE64=" prefix and any whitespace
+          # added by copy-paste / line wrapping before decoding.
+          printf '%s' "$KEYSTORE_BASE64" \
+            | sed -e 's/^[[:space:]]*KEYSTORE_BASE64[[:space:]]*=[[:space:]]*//' \
+            | tr -d '[:space:]' \
+            | base64 --decode > android/app/outlet-release.jks
           cat > android/key.properties <<EOF
           storePassword=$STORE_PASSWORD
           keyPassword=$KEY_PASSWORD
@@ -78,19 +83,40 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+          if [ -z "$(printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '[:space:]')" ]; then
             echo "ERROR: GOOGLE_SERVICES_JSON secret is not set."
-            echo "Add the repository secret GOOGLE_SERVICES_JSON = base64 of"
-            echo "android/app/google-services.json  (run: base64 -w0 android/app/google-services.json)."
-            echo "The value is in SETUP-GITHUB-SECRETS.txt (see the SETUP file"
-            echo "shared with the repo owner). Build aborted."
+            echo "Paste EITHER the raw google-services.json OR its base64"
+            echo "(base64 -w0 android/app/google-services.json) as the secret."
+            echo "The value is in SETUP-GITHUB-SECRETS.txt (shared with the repo owner)."
             exit 1
           fi
-          echo "$GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json
-          if ! python3 -c "import json,sys; json.load(open('android/app/google-services.json'))" 2>/dev/null; then
-            echo "ERROR: GOOGLE_SERVICES_JSON does not decode to valid JSON."
+
+          # Accept both raw JSON and base64. Copy-paste often adds line
+          # wraps, trailing spaces or a "GOOGLE_SERVICES_JSON=" prefix;
+          # printf avoids echo's escape handling.
+          RAW=$(printf '%s' "$GOOGLE_SERVICES_JSON" \
+            | sed -e 's/^[[:space:]]*GOOGLE_SERVICES_JSON[[:space:]]*=[[:space:]]*//')
+          LEADING=$(printf '%s' "$RAW" | sed -e 's/^[[:space:]]*//')
+          case "$LEADING" in
+            \{*)
+              printf '%s' "$RAW" > android/app/google-services.json
+              ;;
+            *)
+              if ! printf '%s' "$RAW" | tr -d '[:space:]' \
+                  | base64 --decode > android/app/google-services.json 2>/tmp/b64.err; then
+                echo "ERROR: GOOGLE_SERVICES_JSON is neither raw JSON nor valid base64."
+                echo "Use: base64 -w0 android/app/google-services.json"
+                cat /tmp/b64.err
+                exit 1
+              fi
+              ;;
+          esac
+
+          if ! python3 -c "import json; json.load(open('android/app/google-services.json'))" 2>/dev/null; then
+            echo "ERROR: GOOGLE_SERVICES_JSON does not produce valid JSON."
             exit 1
           fi
+          echo "google-services.json restored ($(wc -c < android/app/google-services.json) bytes)."
 
       - name: Pub get
         run: flutter pub get
