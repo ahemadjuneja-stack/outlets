@@ -100,15 +100,14 @@ class _OutletAppState extends State<OutletApp> {
         builder: (context, auth, _) {
           if (auth.restoring) return const SplashScreen();
           if (!auth.loggedIn) return const LoginScreen();
-          // Fake-email lockout: a signed-in account whose email is not
-          // verified cannot pass this gate - the verification link only
-          // arrives at a real inbox. Google sign-ins are verified by
-          // definition and offline sessions keep the persisted verified
-          // state.
+          // Fake-email lockout for EMAIL/PASSWORD sign-ups only: an
+          // account whose email is not verified cannot pass this gate -
+          // the verification link only arrives at a real inbox. Google
+          // vendors skip this gate entirely (verified by definition).
           if (auth.needsEmailVerification) return const VerifyEmailScreen();
-          // First-time Google sign-in (or a pre-profile vendor): collect
-          // the business profile BEFORE entering the app - an incomplete
-          // vendor is never dropped into an empty workspace.
+          // Pre-profile email/password vendors collect their business
+          // profile BEFORE entering the app. Google vendors skip this
+          // gate too and go straight into the workspace.
           if (auth.needsProfileSetup) {
             return const RegisterScreen(mode: RegisterMode.googleSetup);
           }

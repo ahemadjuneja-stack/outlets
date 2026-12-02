@@ -58,6 +58,14 @@ class AuthProvider extends ChangeNotifier {
   String? _cachedUid;
   String? _cachedEmail;
 
+  /// True when the active session came from Google Sign-In. Google
+  /// accounts are verified by definition, so these vendors skip BOTH the
+  /// Verify Email gate and the first-time business-profile setup gate and
+  /// land straight in the app. Persisted so it survives restarts and
+  /// offline session restores.
+  static const String _googleSignInPref = 'auth_google_signin';
+  bool _googleSignIn = false;
+
   User? get user => _user;
   bool get offlineSession => _offlineSession;
   bool get restoring => _restoring;
@@ -71,19 +79,19 @@ class AuthProvider extends ChangeNotifier {
   /// True when the signed-in user is ONLINE but their email is still
   /// unverified. The root gate blocks the app on the Verify Email screen
   /// while this is true - a fake/unverifiable email can no longer get in.
-  /// (Offline sessions keep working: Firebase already persisted the
-  /// verified flag at sign-in time.)
+  /// Google vendors are exempt (verified by definition) and go straight
+  /// into the app. Offline sessions keep working: Firebase already
+  /// persisted the verified flag at sign-in time.
   bool get needsEmailVerification =>
-      _user != null && !_offlineSession && !_user!.emailVerified;
+      !_googleSignIn && _user != null && !_offlineSession && !_user!.emailVerified;
 
   /// True while a signed-in ONLINE user has no saved business profile
-  /// yet (e.g. first-time Google sign-in, or a pre-profile vendor).
-  /// The root gate then shows the New User Registration screen instead of
-  /// dropping an unconfigured vendor straight into an empty workspace.
-  /// Offline sessions are never blocked by this flag.
+  /// yet (pre-profile email/password vendor). The root gate then shows the
+  /// New User Registration screen. Google vendors skip this gate too and
+  /// go straight into the workspace. Offline sessions are never blocked.
   bool _needsProfileSetup = false;
   bool get needsProfileSetup =>
-      _user != null && !_offlineSession && _needsProfileSetup;
+      !_googleSignIn && _user != null && !_offlineSession && _needsProfileSetup;
 
   Future<void> restore() async {
     try {
@@ -92,6 +100,8 @@ class AuthProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     _cachedUid = prefs.getString('cached_uid');
     _cachedEmail = prefs.getString('cached_email');
+    _googleSignIn = prefs.getBool(_googleSignInPref) ?? false;
+    if (_user == null && _cachedUid == null) _googleSignIn = false;
     if (_user == null && _cachedUid != null) {
       // Signed in before, currently offline: keep working locally.
       _offlineSession = true;
@@ -149,6 +159,14 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  /// Persists whether the active session came from Google, so both root
+  /// gates stay open for Google vendors across restarts.
+  Future<void> _setGoogleSignIn(bool value) async {
+    _googleSignIn = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_googleSignInPref, value);
+  }
+
   Future<String?> signIn(String email, String password) async {
     final auth = _auth;
     if (auth == null) return _configError();
@@ -169,6 +187,7 @@ class AuthProvider extends ChangeNotifier {
       } catch (_) {}
       await _ensureVendorOwnsDevice(_user!.uid);
       await _cacheUid(_user?.uid, _user?.email);
+      await _setGoogleSignIn(false);
       // Stamp the login email on the account doc so the admin console
       // can list every vendor by email.
       await _stampProfile(_user!.uid, email.trim().toLowerCase(), null);
@@ -206,6 +225,7 @@ class AuthProvider extends ChangeNotifier {
       _offlineSession = false;
       await _ensureVendorOwnsDevice(_user!.uid);
       await _cacheUid(_user?.uid, _user?.email);
+      await _setGoogleSignIn(false);
       try {
         await _user!.updateDisplayName(profile.name);
       } catch (_) {}
@@ -275,9 +295,10 @@ class AuthProvider extends ChangeNotifier {
   }
 
   /// One-tap Google sign-in. Google accounts are verified by definition,
-  /// so this path never sees the Verify Email gate. Falls back with a
-  /// clean message when Google Sign-In is not set up yet (missing SHA
-  /// fingerprint in Firebase / Google provider disabled).
+  /// so this path skips BOTH the Verify Email gate and the first-time
+  /// business-profile setup gate - the vendor lands straight in the app.
+  /// Falls back with a clean message when Google Sign-In is not set up
+  /// yet (missing SHA fingerprint in Firebase / Google provider disabled).
   Future<String?> signInWithGoogle() async {
     final auth = _auth;
     if (auth == null) return _configError();
@@ -311,9 +332,11 @@ class AuthProvider extends ChangeNotifier {
       _offlineSession = false;
       await _ensureVendorOwnsDevice(_user!.uid);
       await _cacheUid(_user?.uid, _user?.email);
+      await _setGoogleSignIn(true);
       await _ensureAccountDoc(_user!.uid);
-      // Login email only - the business profile is stamped AFTER the
-      // vendor fills the setup screen (first-time Google users).
+      // Login email only. Google vendors skip the setup screen and go
+      // straight into the app, so any missing business profile stays
+      // empty until they choose to fill it in later.
       await _stampProfile(
           _user!.uid, (_user?.email ?? '').toLowerCase(), null);
       // Registered vendors go straight into the app; brand-new Google
@@ -350,8 +373,9 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Finishes the New User Registration (setup) screen after a first-time
-  /// Google sign-in: saves the business profile and opens the app.
+  /// Retained for older flows that still show the business-profile setup
+  /// screen. Google sign-ins now go straight into the app, so this is
+  /// normally unused.
   Future<String?> completeGoogleRegistration(VendorProfile profile) async {
     final user = _user;
     if (user == null) return 'Not signed in.';
@@ -378,7 +402,7 @@ class AuthProvider extends ChangeNotifier {
   /// never blocks the vendor.
   Future<void> _refreshProfileSetupFlag() async {
     final user = _user;
-    if (user == null) {
+    if (user == null || _googleSignIn) {
       _needsProfileSetup = false;
       return;
     }
@@ -420,6 +444,7 @@ class AuthProvider extends ChangeNotifier {
     // (the device doc lives under the vendor's own subtree).
     await DeviceSession.I.signOutCleanup(uid);
     await _cacheUid(null);
+    await _setGoogleSignIn(false);
     _needsProfileSetup = false;
     try {
       await _auth?.signOut();
