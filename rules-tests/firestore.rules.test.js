@@ -1,0 +1,318 @@
+'use strict';
+
+// Run with: npm run test:emulator
+// (Firestore emulator only; no real Firebase project or credentials needed.)
+//
+// The payloads below are the EXACT shapes emitted by models.dart
+// toRemoteMap() and written by SyncService, so a failure here means a
+// real app write would be rejected in production.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require('@firebase/rules-unit-testing');
+
+const PROJECT_ID = 'outlet-rules-test';
+const VENDOR = 'vendor-1';
+const OTHER = 'vendor-2';
+const ADMIN_UID = 'admin-uid';
+const ADMIN_EMAIL = 'ahemadjuneja@gmail.com';
+const RULES = fs.readFileSync(
+  path.join(__dirname, '..', 'firestore.rules'),
+  'utf8',
+);
+
+let env;
+
+// ---------------------------------------------------------------- helpers
+
+function as(uid, email) {
+  return env.authenticatedContext(uid, {
+    email,
+    email_verified: true,
+  });
+}
+
+const owner = () => as(VENDOR, 'vendor1@example.com');
+const otherVendor = () => as(OTHER, 'vendor2@example.com');
+const admin = () => as(ADMIN_UID, ADMIN_EMAIL);
+const anonymous = () => env.unauthenticatedContext();
+
+const own = (p) => `vendors/${VENDOR}/${p}`;
+const foreign = (p) => `vendors/${OTHER}/${p}`;
+
+// Verbatim toRemoteMap() shapes (models.dart). `photoBase64: null`
+// represents the Dart `null` that SyncService writes when there is no photo.
+function categoryDoc(sortIndex = Date.now()) {
+  return {
+    name: 'Cotton Tees',
+    photoBase64: null,
+    sortIndex,
+    deleted: false,
+    updatedAt: Date.now(),
+  };
+}
+
+function subcategoryDoc(sortIndex = Date.now()) {
+  return {
+    categoryId: 'cat_1764000000000_ab12cd',
+    name: 'Round Neck',
+    photoBase64: null,
+    sortIndex,
+    deleted: false,
+    updatedAt: Date.now(),
+  };
+}
+
+function productDoc(overrides = {}) {
+  return {
+    subcategoryId: 'sub_1764000000000_ab12cd',
+    name: 'Cotton Tee',
+    rate: 499.0,
+    sizes: [],
+    variants: ['Red'],
+    variantQty: { Red: 1 },
+    stockOutVariants: [],
+    photoBase64: null,
+    stockOut: false,
+    deleted: false,
+    updatedAt: Date.now(),
+    ...overrides,
+  };
+}
+
+function orderDoc(overrides = {}) {
+  return {
+    customerName: 'Sharma Shop',
+    shopName: 'Sharma Shop',
+    city: '',
+    address: '',
+    mobile: '',
+    note: '',
+    status: 'new',
+    total: 499.0,
+    itemsCount: 1,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    ...overrides,
+  };
+}
+
+function itemDoc(overrides = {}) {
+  return {
+    productId: 'prod_1764000000000_ab12cd',
+    name: 'Cotton Tee',
+    rate: 499.0,
+    size: '',
+    variant: 'Red',
+    qty: 2,
+    photoBase64: null,
+    ...overrides,
+  };
+}
+
+// ------------------------------------------------------------------ setup
+
+test.before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: { rules: RULES },
+  });
+});
+
+test.after(async () => {
+  if (env) await env.cleanup();
+});
+
+test.beforeEach(async () => {
+  await env.clearFirestore();
+});
+
+// ------------------------------------------------------------------ tests
+
+test('1a. category sortIndex = nowMs() is accepted (was capped at 1,000,000)', async () => {
+  const now = Date.now();
+  assert.ok(now > 1000000); // the value the old rule rejected
+  await assertSucceeds(
+    owner().firestore().doc(own('categories/c1')).set(categoryDoc(now)),
+  );
+});
+
+test('1b. subcategory sortIndex = nowMs() is accepted', async () => {
+  const now = Date.now();
+  await assertSucceeds(
+    owner().firestore().doc(own('subcategories/s1')).set(subcategoryDoc(now)),
+  );
+});
+
+test('1c. sortIndex above maxTs() is still rejected', async () => {
+  const future = 4102444800001;
+  await assertFails(
+    owner().firestore().doc(own('categories/c1')).set(categoryDoc(future)),
+  );
+  await assertFails(
+    owner().firestore().doc(own('subcategories/s1')).set(subcategoryDoc(future)),
+  );
+});
+
+test('2a. order with empty mobile is accepted (mobile is optional)', async () => {
+  await assertSucceeds(
+    owner().firestore().doc(own('orders/o1')).set(orderDoc({ mobile: '' })),
+  );
+});
+
+test('2b. order with missing mobile key is accepted', async () => {
+  const d = orderDoc();
+  delete d.mobile;
+  await assertSucceeds(owner().firestore().doc(own('orders/o1')).set(d));
+});
+
+test('2c. order with mobile longer than 20 chars is rejected', async () => {
+  await assertFails(
+    owner()
+      .firestore()
+      .doc(own('orders/o1'))
+      .set(orderDoc({ mobile: '123456789012345678901' })),
+  );
+});
+
+test('2d. a real mobile number is still accepted', async () => {
+  await assertSucceeds(
+    owner()
+      .firestore()
+      .doc(own('orders/o1'))
+      .set(orderDoc({ mobile: '+91 98765 43210' })),
+  );
+});
+
+test('3a. owner can delete a leftover order line item', async () => {
+  const ref = owner().firestore().doc(own('orders/o1/items/i1'));
+  await assertSucceeds(ref.set(itemDoc()));
+  await assertSucceeds(ref.delete());
+});
+
+test('3b. admin can delete a line item', async () => {
+  const ref = admin().firestore().doc(own('orders/o1/items/i1'));
+  await assertSucceeds(ref.set(itemDoc()));
+  await assertSucceeds(ref.delete());
+});
+
+test('3c. another vendor cannot delete a line item', async () => {
+  await assertSucceeds(
+    owner().firestore().doc(own('orders/o1/items/i1')).set(itemDoc()),
+  );
+  await assertFails(
+    otherVendor().firestore().doc(own('orders/o1/items/i1')).delete(),
+  );
+});
+
+test('3d. owner still CANNOT delete the order document itself', async () => {
+  await assertSucceeds(owner().firestore().doc(own('orders/o1')).set(orderDoc()));
+  await assertFails(owner().firestore().doc(own('orders/o1')).delete());
+  await assertSucceeds(admin().firestore().doc(own('orders/o1')).delete());
+});
+
+test('4a. cross-vendor reads are denied', async () => {
+  await assertSucceeds(
+    owner().firestore().doc(own('categories/c1')).set(categoryDoc()),
+  );
+  await assertSucceeds(owner().firestore().doc(own('orders/o1')).set(orderDoc()));
+
+  await assertFails(otherVendor().firestore().doc(own('categories/c1')).get());
+  await assertFails(otherVendor().firestore().doc(own('orders/o1')).get());
+  await assertFails(
+    otherVendor().firestore().doc(own('orders/o1/items/i1')).get(),
+  );
+  await assertFails(otherVendor().firestore().doc(own('account/main')).get());
+  await assertFails(
+    otherVendor().firestore().collection(own('products')).get(),
+  );
+});
+
+test('4b. cross-vendor writes are denied', async () => {
+  await assertFails(
+    otherVendor().firestore().doc(own('categories/c1')).set(categoryDoc()),
+  );
+  await assertFails(
+    otherVendor().firestore().doc(own('subcategories/s1')).set(subcategoryDoc()),
+  );
+  await assertFails(
+    otherVendor().firestore().doc(own('products/p1')).set(productDoc()),
+  );
+  await assertFails(
+    otherVendor().firestore().doc(own('orders/o1')).set(orderDoc()),
+  );
+  await assertFails(
+    otherVendor().firestore().doc(own('orders/o1/items/i1')).set(itemDoc()),
+  );
+  await assertFails(
+    otherVendor()
+      .firestore()
+      .doc(own('account/main'))
+      .set({ isActive: true, plan: 'trial' }),
+  );
+  await assertFails(
+    otherVendor().firestore().doc(own('devices/d1')).set({
+      platform: 'android',
+      lastSeen: Date.now(),
+    }),
+  );
+});
+
+test('4c. unauthenticated access is denied', async () => {
+  await assertFails(anonymous().firestore().doc(own('categories/c1')).get());
+  await assertFails(
+    anonymous().firestore().doc(own('categories/c1')).set(categoryDoc()),
+  );
+  await assertFails(anonymous().firestore().doc('app_config/current').get());
+});
+
+test('4d. unverified admin email does NOT get admin rights', async () => {
+  const fakeAdmin = env.authenticatedContext('fake-admin', {
+    email: ADMIN_EMAIL,
+    email_verified: false,
+  });
+  await assertFails(
+    fakeAdmin.firestore().doc(own('categories/c1')).set(categoryDoc()),
+  );
+  await assertFails(
+    fakeAdmin.firestore().doc(own('orders/o1')).delete(),
+  );
+});
+
+test('5. verbatim toRemoteMap() payloads are accepted for every entity', async () => {
+  const db = owner().firestore();
+  await assertSucceeds(db.doc(own('categories/c1')).set(categoryDoc()));
+  await assertSucceeds(db.doc(own('subcategories/s1')).set(subcategoryDoc()));
+  await assertSucceeds(db.doc(own('products/p1')).set(productDoc()));
+  await assertSucceeds(db.doc(own('orders/o1')).set(orderDoc()));
+  await assertSucceeds(db.doc(own('orders/o1/items/i1')).set(itemDoc()));
+});
+
+test('6. other field caps reject out-of-range values', async () => {
+  const db = owner().firestore();
+  await assertFails(
+    db.doc(own('categories/c1')).set(categoryDoc({ name: 'x'.repeat(81) })),
+  );
+  await assertFails(
+    db.doc(own('products/p1')).set(productDoc({ rate: 1000000001 })),
+  );
+  await assertFails(
+    db.doc(own('products/p1')).set(
+      productDoc({
+        variants: Array.from({ length: 51 }, (_, i) => `v${i}`),
+      }),
+    ),
+  );
+  await assertFails(
+    db.doc(own('orders/o1/items/i1')).set(itemDoc({ qty: 100001 })),
+  );
+  await assertFails(
+    db.doc(own('orders/o1')).set(orderDoc({ status: 'shipped' })),
+  );
+});

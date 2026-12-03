@@ -165,9 +165,12 @@ service cloud.firestore {
                                    'deleted', 'updatedAt'])
               && shortStr(d, 'name', 80)
               && photoOk(d, 'photoBase64')
+              // CatalogProvider seeds sortIndex with nowMs() (ms since
+              // epoch), so the bound must match the timestamp helper -
+              // a fixed 1,000,000 cap rejected every new category.
               && d.get('sortIndex', null) is int
               && d.get('sortIndex', 0) >= 0
-              && d.get('sortIndex', 0) <= 1000000
+              && d.get('sortIndex', 0) <= maxTs()
               && d.get('deleted', null) is bool
               && d.get('updatedAt', null) is int
               && d.get('updatedAt', 0) > 0
@@ -190,9 +193,12 @@ service cloud.firestore {
               && shortStr(d, 'categoryId', 64)
               && shortStr(d, 'name', 80)
               && photoOk(d, 'photoBase64')
+              // CatalogProvider seeds sortIndex with nowMs() (ms since
+              // epoch), so the bound must match the timestamp helper -
+              // a fixed 1,000,000 cap rejected every new category.
               && d.get('sortIndex', null) is int
               && d.get('sortIndex', 0) >= 0
-              && d.get('sortIndex', 0) <= 1000000
+              && d.get('sortIndex', 0) <= maxTs()
               && d.get('deleted', null) is bool
               && d.get('updatedAt', null) is int
               && d.get('updatedAt', 0) > 0
@@ -254,7 +260,13 @@ service cloud.firestore {
               && (d.get('address', null) == null
                   || (d.get('address', '') is string
                       && d.get('address', '').size() <= 300))
-              && shortStr(d, 'mobile', 20)
+              // Mobile is optional at checkout (the "More details"
+              // section is collapsed by default). The app always sends
+              // the key, with '' when the vendor left it blank - so an
+              // empty string OR a missing key must both be accepted.
+              && (d.get('mobile', null) == null
+                  || (d.get('mobile', '') is string
+                      && d.get('mobile', '').size() <= 20))
               && (d.get('note', null) == null
                   || (d.get('note', '') is string
                       && d.get('note', '').size() <= 500))
@@ -303,7 +315,11 @@ service cloud.firestore {
           allow read: if isOwner(vendorId) || isAdmin();
           allow create, update: if (isOwner(vendorId) || isAdmin())
                                 && itemOk(request.resource.data);
-          allow delete: if isAdmin();
+          // SyncService._pushOrders deletes leftover item docs when an
+          // order's line-item list shrinks, so the OWNER must be able to
+          // delete line items. Hard-deleting the order itself and all
+          // catalog docs stays admin-only.
+          allow delete: if isOwner(vendorId) || isAdmin();
         }
       }
 

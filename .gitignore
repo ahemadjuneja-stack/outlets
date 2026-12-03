@@ -33,6 +33,9 @@ android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 *.ipr
 *.iws
 
+# Node (Firestore rules tests)
+rules-tests/node_modules/
+
 # Misc
 .DS_Store
 *.log
