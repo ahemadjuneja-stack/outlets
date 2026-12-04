@@ -217,9 +217,19 @@ class LocalDb {
     await db.insert('products', pr.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  Future<void> clearDirty(String table, String id) async {
+  /// Clears the dirty flag ONLY if the row was not edited while the sync
+  /// request was in flight. An edit bumps `updated_at`; without this guard
+  /// a slow `set()` followed by clearDirty would swallow the newer edit and
+  /// it would never reach Firestore. Returns true when the flag was cleared.
+  Future<bool> clearDirty(String table, String id, int expectedUpdatedAt) async {
     final db = await database;
-    await db.update(table, {'dirty': 0}, where: 'id = ?', whereArgs: [id]);
+    final n = await db.update(
+      table,
+      {'dirty': 0},
+      where: 'id = ? AND updated_at = ? AND dirty = 1',
+      whereArgs: [id, expectedUpdatedAt],
+    );
+    return n > 0;
   }
 
   // ------------------------------------------------------------------
@@ -370,17 +380,28 @@ class LocalDb {
   Future<void> purgeOldOrders() async {
     final db = await database;
     final cutoff = nowMs() - 31 * 24 * 3600 * 1000;
+    // NEVER purge work that is still pending (dirty) or an order that is
+    // not packed yet. An unpacked old order is still live shop work even
+    // if its createdAt is a month old; deleting it would lose an order.
+    const purgeWhere = 'created_at < ? AND dirty = 0 AND status != ?';
+    final args = [cutoff, 'new'];
     await db.transaction((txn) async {
       await txn.delete('order_items',
-          where: 'order_id IN (SELECT id FROM orders WHERE created_at < ?)',
-          whereArgs: [cutoff]);
-      await txn.delete('orders', where: 'created_at < ?', whereArgs: [cutoff]);
+          where: 'order_id IN (SELECT id FROM orders WHERE $purgeWhere)',
+          whereArgs: args);
+      await txn.delete('orders', where: purgeWhere, whereArgs: args);
     });
   }
 
-  Future<void> clearOrderDirty(String id) async {
+  Future<bool> clearOrderDirty(String id, int expectedUpdatedAt) async {
     final db = await database;
-    await db.update('orders', {'dirty': 0}, where: 'id = ?', whereArgs: [id]);
+    final n = await db.update(
+      'orders',
+      {'dirty': 0},
+      where: 'id = ? AND updated_at = ? AND dirty = 1',
+      whereArgs: [id, expectedUpdatedAt],
+    );
+    return n > 0;
   }
 
   /// Applies an order pulled from Firestore. Local wins if it is newer or

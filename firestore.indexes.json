@@ -1,0 +1,25 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "categories",
+      "fieldPath": "photoBase64",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "subcategories",
+      "fieldPath": "photoBase64",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "products",
+      "fieldPath": "photoBase64",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "items",
+      "fieldPath": "photoBase64",
+      "indexes": []
+    }
+  ]
+}

@@ -370,12 +370,132 @@ class EmptyState extends StatelessWidget {
 class SyncPill extends StatelessWidget {
   const SyncPill();
 
+  /// Opens a sheet listing the documents that failed in the last run.
+  /// Shows only entity type, local id and a sanitized error code - no
+  /// customer names, mobiles, notes or photos ever leave this screen.
+  void _showFailures(BuildContext context) {
+    final s = SyncService.I;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetContext) => AnimatedBuilder(
+        animation: s,
+        builder: (context, _) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.cloud_off_outlined, color: AppColors.danger),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Sync problems',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'These items could not reach the cloud. Nothing was deleted - they retry automatically.',
+                  style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                if (s.failures.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 18),
+                    child: Text(
+                      'No current failures.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: AppColors.textDim),
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 320),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: s.failures.length,
+                      itemBuilder: (context, i) {
+                        final f = s.failures[i];
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface2,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.error_outline,
+                                  color: AppColors.danger, size: 20),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(f.entity,
+                                        style: const TextStyle(
+                                            fontSize: 14, fontWeight: FontWeight.w700)),
+                                    const SizedBox(height: 2),
+                                    Text('id ${f.id} - ${f.reason}',
+                                        style: const TextStyle(
+                                            fontSize: 12.5, color: AppColors.textDim)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: s.syncing
+                            ? null
+                            : () {
+                                Navigator.of(sheetContext).pop();
+                                s.run();
+                              },
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Retry now'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    OutlinedButton(
+                      onPressed: s.clearFailures,
+                      child: const Text('Dismiss'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = SyncService.I;
     return AnimatedBuilder(
       animation: s,
       builder: (context, _) {
+        final hasFailures = s.failures.isNotEmpty;
         final IconData icon;
         final Color color;
         final String tooltip;
@@ -383,6 +503,10 @@ class SyncPill extends StatelessWidget {
           icon = Icons.sync;
           color = AppColors.accent;
           tooltip = 'Syncing...';
+        } else if (hasFailures) {
+          icon = Icons.error_outline;
+          color = AppColors.danger;
+          tooltip = '${s.failures.length} item${s.failures.length == 1 ? '' : 's'} failed to sync - tap for details';
         } else if (s.pendingCount > 0 || s.lastPushFailed) {
           icon = Icons.cloud_upload_outlined;
           color = s.pendingCount > 0 ? Colors.orange : AppColors.textDim;
@@ -398,30 +522,43 @@ class SyncPill extends StatelessWidget {
           color = AppColors.textDim;
           tooltip = 'Sync now';
         }
+        final badge = hasFailures ? s.failures.length : s.pendingCount;
         return IconButton(
           tooltip: tooltip,
           icon: Stack(
             alignment: Alignment.center,
             children: [
               Icon(icon, color: color),
-              if (!s.syncing && s.pendingCount > 0)
+              if (!s.syncing && badge > 0)
                 Positioned(
                   top: 6,
                   right: 4,
                   child: Container(
                     padding: const EdgeInsets.all(2.5),
-                    decoration: const BoxDecoration(color: Colors.orange, shape: BoxShape.circle),
+                    decoration: BoxDecoration(
+                      color: hasFailures ? AppColors.danger : Colors.orange,
+                      shape: BoxShape.circle,
+                    ),
                     constraints: const BoxConstraints(minWidth: 13, minHeight: 13),
                     child: Text(
-                      '${s.pendingCount > 9 ? '9+' : s.pendingCount}',
+                      '${badge > 9 ? '9+' : badge}',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w900, color: Colors.black),
+                      style: const TextStyle(
+                          fontSize: 8, fontWeight: FontWeight.w900, color: Colors.black),
                     ),
                   ),
                 ),
             ],
           ),
-          onPressed: s.syncing ? null : () => s.run(),
+          onPressed: s.syncing
+              ? null
+              : () {
+                  if (hasFailures) {
+                    _showFailures(context);
+                  } else {
+                    s.run();
+                  }
+                },
         );
       },
     );

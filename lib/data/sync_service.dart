@@ -1,11 +1,46 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
 import 'package:flutter/foundation.dart' hide Category;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models.dart';
+import 'crash_reporter.dart';
 import 'local_db.dart';
+
+/// One document that could not be synced. Intentionally carries only an
+/// entity type, a LOCAL id and a sanitized reason - never customer data.
+class SyncFailure {
+  final String entity;
+  final String id;
+  final String reason;
+  final DateTime at;
+
+  const SyncFailure({
+    required this.entity,
+    required this.id,
+    required this.reason,
+    required this.at,
+  });
+
+  String get label => '$entity $id: $reason';
+}
+
+/// Outcome of one conditional write: either we wrote, or a newer remote
+/// version was found (and its data should be adopted locally instead).
+class _WriteOutcome {
+  final Map<String, dynamic>? remote;
+  const _WriteOutcome({this.remote});
+}
+
+/// One pending item-document write (data == null means delete).
+class _ItemOp {
+  final DocumentReference<Map<String, dynamic>> ref;
+  final Map<String, dynamic>? data;
+  final int bytes;
+  const _ItemOp(this.ref, this.data, this.bytes);
+}
 
 /// Offline-first sync engine.
 ///
@@ -14,6 +49,10 @@ import 'local_db.dart';
 /// - A background loop pushes/pulls every 2 minutes and on app start.
 /// - Deletes sync as `deleted: true` docs; other devices keep a local
 ///   tombstone so Recently Deleted can restore accidental deletes.
+///
+/// Every document is handled on its own: one rejected write can never
+/// stop the rest of the batch. Failures are shown in the SyncPill and
+/// reported to Crashlytics with `feature: 'sync'` and sanitized details.
 class SyncService extends ChangeNotifier {
   SyncService._();
   static final SyncService I = SyncService._();
@@ -34,6 +73,18 @@ class SyncService extends ChangeNotifier {
 
   /// True when the last run could not push everything.
   bool lastPushFailed = false;
+
+  /// Failures from the latest run, newest last. Capped so a long offline
+  /// streak cannot grow the list without bound.
+  final List<SyncFailure> _failures = <SyncFailure>[];
+  List<SyncFailure> get failures => List.unmodifiable(_failures);
+  List<String> get failedItems =>
+      _failures.map((f) => f.label).toList(growable: false);
+
+  void clearFailures() {
+    _failures.clear();
+    notifyListeners();
+  }
 
   String? get vendorId => _vendorId;
 
@@ -58,10 +109,53 @@ class SyncService extends ChangeNotifier {
     _debounce = Timer(const Duration(seconds: 3), () => run());
   }
 
+  // ------------------------------------------------------------------
+  // Failure reporting (no customer personal data)
+  // ------------------------------------------------------------------
+
+  /// Only the exception TYPE / Firestore error CODE is ever reported.
+  /// Never e.toString(): Firestore errors can contain document paths and
+  /// app errors can contain shop names, cities, mobiles or notes.
+  String _safeReason(Object e) {
+    if (e is FirebaseException) return e.code;
+    final type = e.runtimeType.toString();
+    return type.length > 48 ? type.substring(0, 48) : type;
+  }
+
+  Future<void> _report(String entity, String id, Object e, StackTrace stack) async {
+    final reason = _safeReason(e);
+    _failures.add(SyncFailure(
+      entity: entity,
+      id: id,
+      reason: reason,
+      at: DateTime.now(),
+    ));
+    if (_failures.length > 60) _failures.removeAt(0);
+    await CrashReporter.record(
+      Exception('sync $entity failed: $reason'),
+      stack,
+      feature: 'sync',
+      silent: true,
+    );
+  }
+
+  Future<void> _reportStage(String stage, Object e, StackTrace stack) =>
+      _report('sync stage', stage, e, stack);
+
+  int _remoteUpdatedAt(Map<String, dynamic>? d) {
+    final v = d?['updatedAt'];
+    return v is num ? v.toInt() : 0;
+  }
+
+  // ------------------------------------------------------------------
+  // Run
+  // ------------------------------------------------------------------
+
   Future<void> run() async {
     final uid = _vendorId;
     if (uid == null || syncing) return;
     syncing = true;
+    _failures.clear();
     notifyListeners();
     var pushFailed = false;
     try {
@@ -69,31 +163,36 @@ class SyncService extends ChangeNotifier {
       // the others from being pushed or pulled.
       try {
         await _pushCategories(uid);
-      } catch (_) {
+      } catch (e, s) {
         pushFailed = true;
+        await _reportStage('categories', e, s);
       }
       try {
         await _pushSubcategories(uid);
-      } catch (_) {
+      } catch (e, s) {
         pushFailed = true;
+        await _reportStage('subcategories', e, s);
       }
       try {
         await _pushProducts(uid);
-      } catch (_) {
+      } catch (e, s) {
         pushFailed = true;
+        await _reportStage('products', e, s);
       }
       try {
         await _pushOrders(uid);
-      } catch (_) {
+      } catch (e, s) {
         pushFailed = true;
+        await _reportStage('orders', e, s);
       }
       try {
         await _pull(uid);
-      } catch (_) {
+      } catch (e, s) {
         // Offline / Firebase unreachable: keep calm, retry on next cycle.
+        await _reportStage('pull', e, s);
       }
-      if (!pushFailed) lastSyncAt = DateTime.now();
-      lastPushFailed = pushFailed;
+      lastPushFailed = pushFailed || _failures.isNotEmpty;
+      if (!lastPushFailed) lastSyncAt = DateTime.now();
     } finally {
       // Recount the rows that are still waiting, whatever happened.
       try {
@@ -106,61 +205,285 @@ class SyncService extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------------
-  // Push
+  // Push - catalog entities
   // ------------------------------------------------------------------
+
+  /// Writes one dirty row inside a transaction that refuses to overwrite
+  /// a NEWER remote version. In that case the remote copy is adopted
+  /// locally instead, so neither device silently loses the other's edit.
+  Future<void> _pushEntity<T>({
+    required String uid,
+    required String collection,
+    required String entity,
+    required List<T> rows,
+    required String Function(T) idOf,
+    required int Function(T) updatedAtOf,
+    required Map<String, dynamic> Function(T) toRemote,
+    required Future<bool> Function(String id, int updatedAt) clearDirty,
+    required Future<void> Function(String id, Map<String, dynamic> remote) adopt,
+  }) async {
+    for (final row in rows) {
+      final id = idOf(row);
+      final localUpdated = updatedAtOf(row);
+      try {
+        final ref = FirebaseFirestore.instance.doc('vendors/$uid/$collection/$id');
+        final outcome =
+            await FirebaseFirestore.instance.runTransaction((tx) async {
+          final remote = await tx.get(ref);
+          if (remote.exists && _remoteUpdatedAt(remote.data()) > localUpdated) {
+            return _WriteOutcome(remote: remote.data());
+          }
+          tx.set(ref, toRemote(row));
+          return const _WriteOutcome();
+        });
+        if (outcome.remote != null) {
+          // Another device won: take its version instead of overwriting.
+          await adopt(id, outcome.remote!);
+        } else {
+          // Edit while the request was in flight? Leave dirty=1 so the
+          // newer row is pushed on the next cycle.
+          await clearDirty(id, localUpdated);
+        }
+      } catch (e, s) {
+        await _report(entity, id, e, s);
+      }
+    }
+  }
 
   Future<void> _pushCategories(String uid) async {
     final rows = await LocalDb.I.dirtyCategories();
-    for (final c in rows) {
-      await FirebaseFirestore.instance
-          .doc('vendors/$uid/categories/${c.id}')
-          .set(c.toRemoteMap());
-      await LocalDb.I.clearDirty('categories', c.id);
-    }
+    await _pushEntity<Category>(
+      uid: uid,
+      collection: 'categories',
+      entity: 'category',
+      rows: rows,
+      idOf: (c) => c.id,
+      updatedAtOf: (c) => c.updatedAt,
+      toRemote: (c) => c.toRemoteMap(),
+      clearDirty: (id, ts) => LocalDb.I.clearDirty('categories', id, ts),
+      adopt: (id, d) =>
+          LocalDb.I.upsertCategoryRemote(_categoryDocToLocal(id, d)),
+    );
   }
 
   Future<void> _pushSubcategories(String uid) async {
     final rows = await LocalDb.I.dirtySubcategories();
-    for (final s in rows) {
-      await FirebaseFirestore.instance
-          .doc('vendors/$uid/subcategories/${s.id}')
-          .set(s.toRemoteMap());
-      await LocalDb.I.clearDirty('subcategories', s.id);
-    }
+    await _pushEntity<Subcategory>(
+      uid: uid,
+      collection: 'subcategories',
+      entity: 'subcategory',
+      rows: rows,
+      idOf: (s) => s.id,
+      updatedAtOf: (s) => s.updatedAt,
+      toRemote: (s) => s.toRemoteMap(),
+      clearDirty: (id, ts) => LocalDb.I.clearDirty('subcategories', id, ts),
+      adopt: (id, d) =>
+          LocalDb.I.upsertSubcategoryRemote(_subcategoryDocToLocal(id, d)),
+    );
   }
 
   Future<void> _pushProducts(String uid) async {
     final rows = await LocalDb.I.dirtyProducts();
-    for (final pr in rows) {
-      await FirebaseFirestore.instance
-          .doc('vendors/$uid/products/${pr.id}')
-          .set(pr.toRemoteMap());
-      await LocalDb.I.clearDirty('products', pr.id);
-    }
+    await _pushEntity<Product>(
+      uid: uid,
+      collection: 'products',
+      entity: 'product',
+      rows: rows,
+      idOf: (p) => p.id,
+      updatedAtOf: (p) => p.updatedAt,
+      toRemote: (p) => p.toRemoteMap(),
+      clearDirty: (id, ts) => LocalDb.I.clearDirty('products', id, ts),
+      adopt: (id, d) =>
+          LocalDb.I.upsertProductRemote(_productDocToLocal(id, d)),
+    );
   }
+
+  // ------------------------------------------------------------------
+  // Push - orders (chunked line items, order doc LAST)
+  // ------------------------------------------------------------------
 
   Future<void> _pushOrders(String uid) async {
     final rows = await LocalDb.I.dirtyOrders();
     for (final o in rows) {
-      final ref = FirebaseFirestore.instance.doc('vendors/$uid/orders/${o.id}');
-      final batch = FirebaseFirestore.instance.batch();
-      batch.set(ref, o.toRemoteMap());
-      for (var i = 0; i < o.items.length; i++) {
-        batch.set(ref.collection('items').doc('$i'), o.items[i].toRemoteMap());
-      }
-      // Delete item docs left over from an earlier push (items removed
-      // from the order meanwhile), so every device sees the exact same
-      // history - no ghost items ever come back.
       try {
-        final existing = await ref.collection('items').get();
-        for (final d in existing.docs) {
-          final idx = int.tryParse(d.id);
-          if (idx != null && idx >= o.items.length) batch.delete(d.reference);
+        final ref = FirebaseFirestore.instance.doc('vendors/$uid/orders/${o.id}');
+        final itemsRef = ref.collection('items');
+        final remoteSnap = await ref.get(const GetOptions(source: Source.server));
+        final remoteData = remoteSnap.data();
+        final remoteUpdated = _remoteUpdatedAt(remoteData);
+        final localUpdated = o.updatedAt;
+
+        if (remoteSnap.exists && remoteUpdated > localUpdated) {
+          // A newer version lives on another device: adopt it instead of
+          // overwriting it with this older local copy.
+          await _adoptRemoteOrder(o.id, remoteData!, itemsRef);
+          await LocalDb.I.clearOrderDirty(o.id, localUpdated);
+          continue;
         }
-      } catch (_) {}
-      await batch.commit();
-      await LocalDb.I.clearOrderDirty(o.id);
+
+        final remoteItemsSnap =
+            await itemsRef.get(const GetOptions(source: Source.server));
+        final ops =
+            _mergeOrderItems(o, itemsRef, remoteItemsSnap.docs);
+
+        // status is monotonic: once packed, never go back to 'new'.
+        final status = (o.status == 'packed' ||
+                (remoteData?['status'] as String?) == 'packed')
+            ? 'packed'
+            : o.status;
+        final orderData = Map<String, dynamic>.from(o.toRemoteMap())
+          ..['status'] = status;
+
+        // Items are written in small chunks (and always BEFORE the order
+        // doc) so a single request can never approach Firestore's 10 MiB
+        // limit, even when every line item carries a base64 photo.
+        await _writeItemChunks(
+          ref: ref,
+          ops: ops,
+          localUpdated: localUpdated,
+        );
+
+        // Order doc LAST, inside a transaction: if another device wrote a
+        // newer version while the chunks were being sent, do not clobber
+        // it - adopt its copy instead.
+        final won =
+            await FirebaseFirestore.instance.runTransaction((tx) async {
+          final fresh = await tx.get(ref);
+          if (fresh.exists && _remoteUpdatedAt(fresh.data()) > localUpdated) {
+            return false;
+          }
+          tx.set(ref, orderData);
+          return true;
+        });
+        if (won) {
+          await LocalDb.I.clearOrderDirty(o.id, localUpdated);
+        } else {
+          final fresh = await ref.get(const GetOptions(source: Source.server));
+          if (fresh.data() != null) {
+            await _adoptRemoteOrder(o.id, fresh.data()!, itemsRef);
+          }
+        }
+      } catch (e, s) {
+        await _report('order', o.id, e, s);
+      }
     }
+  }
+
+  /// Identity of a line item EXCLUDING the photo (which is huge and can
+  /// differ after a re-compress on another device).
+  String _itemKey(Map<String, dynamic> d) => [
+        d['productId'] ?? '',
+        d['size'] ?? '',
+        d['variant'] ?? '',
+        d['rate'] ?? '',
+        d['qty'] ?? '',
+      ].join('|');
+
+  int _opBytes(Map<String, dynamic>? data) {
+    if (data == null) return 16;
+    try {
+      return utf8.encode(jsonEncode(data)).length;
+    } catch (_) {
+      return 1024;
+    }
+  }
+
+  String _freeDocId(Set<String> used) {
+    var i = 0;
+    while (used.contains('$i')) {
+      i++;
+    }
+    used.add('$i');
+    return '$i';
+  }
+
+  /// Merges local and remote line items by identity:
+  /// - local items win on the same identity,
+  /// - remote-only items are treated as removals made on THIS device
+  ///   (we only get here when the local copy is at least as new),
+  /// - remote doc ids are reused so unrelated items keep their history.
+  List<_ItemOp> _mergeOrderItems(
+    Order o,
+    CollectionReference<Map<String, dynamic>> itemsRef,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> remoteDocs,
+  ) {
+    final idByKey = <String, String>{};
+    for (final d in remoteDocs) {
+      idByKey.putIfAbsent(_itemKey(d.data()), () => d.id);
+    }
+    final used = <String>{};
+    final ops = <_ItemOp>[];
+    for (final item in o.items) {
+      final data = item.toRemoteMap();
+      final id = idByKey[_itemKey(data)] ?? _freeDocId(used);
+      used.add(id);
+      ops.add(_ItemOp(itemsRef.doc(id), data, _opBytes(data)));
+    }
+    for (final d in remoteDocs) {
+      if (!used.contains(d.id)) {
+        ops.add(_ItemOp(d.reference, null, 16));
+      }
+    }
+    return ops;
+  }
+
+  /// Commits item writes in small chunks. Each chunk re-checks the order
+  /// timestamp inside a transaction so a device that lost the race never
+  /// overwrites the winner's line items.
+  Future<void> _writeItemChunks({
+    required DocumentReference<Map<String, dynamic>> ref,
+    required List<_ItemOp> ops,
+    required int localUpdated,
+  }) async {
+    // 2 MiB leaves a wide margin under the 10 MiB request limit; 400 ops
+    // leaves room under the 500-write transaction limit.
+    const maxBytes = 2 * 1024 * 1024;
+    const maxOps = 400;
+
+    Future<void> flush(List<_ItemOp> chunk) async {
+      if (chunk.isEmpty) return;
+      await FirebaseFirestore.instance.runTransaction((tx) async {
+        final fresh = await tx.get(ref);
+        if (fresh.exists && _remoteUpdatedAt(fresh.data()) > localUpdated) {
+          return; // newer remote version - leave its items untouched
+        }
+        for (final op in chunk) {
+          if (op.data == null) {
+            tx.delete(op.ref);
+          } else {
+            tx.set(op.ref, op.data!);
+          }
+        }
+      });
+    }
+
+    var chunk = <_ItemOp>[];
+    var bytes = 0;
+    for (final op in ops) {
+      if (chunk.isNotEmpty &&
+          (bytes + op.bytes > maxBytes || chunk.length >= maxOps)) {
+        await flush(chunk);
+        chunk = <_ItemOp>[];
+        bytes = 0;
+      }
+      chunk.add(op);
+      bytes += op.bytes;
+    }
+    await flush(chunk);
+  }
+
+  Future<void> _adoptRemoteOrder(
+    String id,
+    Map<String, dynamic> remote,
+    CollectionReference<Map<String, dynamic>> itemsRef,
+  ) async {
+    final itemsSnap = await itemsRef.get(const GetOptions(source: Source.server));
+    final want = ((remote['itemsCount'] as num?) ?? 0).toInt();
+    if (itemsSnap.docs.length < want) return; // incomplete push - ignore it
+    final items = itemsSnap.docs
+        .map((d) => _orderItemDocToLocal(d.data()))
+        .toList();
+    await LocalDb.I.upsertOrderRemote(_orderDocToLocal(id, remote), items);
   }
 
   // ------------------------------------------------------------------
@@ -173,18 +496,21 @@ class SyncService extends ChangeNotifier {
     final fs = FirebaseFirestore.instance;
 
     await _pullCollection(
+      'category',
       fs.collection('$base/categories'),
       'lastPull_categories',
       (id, d) => LocalDb.I.upsertCategoryRemote(_categoryDocToLocal(id, d)),
       prefs,
     );
     await _pullCollection(
+      'subcategory',
       fs.collection('$base/subcategories'),
       'lastPull_subcategories',
       (id, d) => LocalDb.I.upsertSubcategoryRemote(_subcategoryDocToLocal(id, d)),
       prefs,
     );
     await _pullCollection(
+      'product',
       fs.collection('$base/products'),
       'lastPull_products',
       (id, d) => LocalDb.I.upsertProductRemote(_productDocToLocal(id, d)),
@@ -201,24 +527,49 @@ class SyncService extends ChangeNotifier {
           .where('updatedAt', isGreaterThan: last)
           .get(const GetOptions(source: Source.server));
       var maxUpd = last;
+      var hadFailure = false;
+      var incomplete = false;
       for (final d in snap.docs) {
         final data = d.data();
         final upd = ((data['updatedAt'] as num?) ?? 0).toInt();
-        if (upd > maxUpd) maxUpd = upd;
         final created = ((data['createdAt'] as num?) ?? 0).toInt();
-        if (created < historyCutoff) continue; // older than 1 month
-        // One broken order must not block the rest of the history.
+        if (created < historyCutoff) {
+          if (upd > maxUpd) maxUpd = upd;
+          continue; // intentionally expired from history
+        }
         try {
-          final itemsSnap = await d.reference.collection('items').get();
-          final items = itemsSnap.docs.map((it) => _orderItemDocToLocal(it.data())).toList();
+          final itemsSnap =
+              await d.reference.collection('items').get(const GetOptions(source: Source.server));
+          final want = ((data['itemsCount'] as num?) ?? 0).toInt();
+          if (itemsSnap.docs.length < want) {
+            // An order whose item chunks are still being written (or were
+            // cut short by a crash) is NOT a valid order yet - ignore it
+            // and keep the cursor behind it so the next run retries.
+            incomplete = true;
+            continue;
+          }
+          final items = itemsSnap.docs
+              .map((it) => _orderItemDocToLocal(it.data()))
+              .toList();
           await LocalDb.I.upsertOrderRemote(_orderDocToLocal(d.id, data), items);
-        } catch (_) {}
+          if (upd > maxUpd) maxUpd = upd;
+        } catch (e, s) {
+          hadFailure = true;
+          await _report('order', d.id, e, s);
+        }
       }
-      if (maxUpd > last) await prefs.setInt('lastPull_orders', maxUpd);
-    } catch (_) {}
+      // Never advance past an incomplete or failed order - it must be
+      // seen again on the next pull.
+      if (!hadFailure && !incomplete && maxUpd > last) {
+        await prefs.setInt('lastPull_orders', maxUpd);
+      }
+    } catch (e, s) {
+      await _reportStage('pull orders', e, s);
+    }
   }
 
   Future<void> _pullCollection(
+    String entity,
     Query<Map<String, dynamic>> col,
     String prefKey,
     Future<void> Function(String id, Map<String, dynamic> data) apply,
@@ -230,15 +581,23 @@ class SyncService extends ChangeNotifier {
           .where('updatedAt', isGreaterThan: last)
           .get(const GetOptions(source: Source.server));
       var maxUpd = last;
+      var hadFailure = false;
       for (final d in snap.docs) {
         final data = d.data();
         final upd = ((data['updatedAt'] as num?) ?? 0).toInt();
-        if (upd > maxUpd) maxUpd = upd;
-        await apply(d.id, data);
+        try {
+          await apply(d.id, data);
+          if (upd > maxUpd) maxUpd = upd;
+        } catch (e, s) {
+          hadFailure = true;
+          await _report(entity, d.id, e, s);
+        }
       }
-      if (maxUpd > last) await prefs.setInt(prefKey, maxUpd);
-    } catch (_) {
-      // Offline: keep working locally.
+      if (!hadFailure && maxUpd > last) {
+        await prefs.setInt(prefKey, maxUpd);
+      }
+    } catch (e, s) {
+      await _reportStage('pull $entity', e, s);
     }
   }
 

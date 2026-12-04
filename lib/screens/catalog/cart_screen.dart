@@ -288,12 +288,16 @@ class _CartScreenState extends State<CartScreen> {
           TextField(
             controller: _city,
             textCapitalization: TextCapitalization.words,
+            // firestore.rules caps city at 80 chars - stop typing there
+            // instead of silently failing to sync the whole order.
+            maxLength: 80,
             decoration: const InputDecoration(labelText: 'City Name'),
           ),
           const SizedBox(height: 12),
           TextField(
             controller: _shop,
             textCapitalization: TextCapitalization.words,
+            maxLength: 120,
             decoration: const InputDecoration(labelText: 'Shop Name *'),
           ),
           if (_moreDetails) ...[
@@ -302,12 +306,14 @@ class _CartScreenState extends State<CartScreen> {
               controller: _address,
               textCapitalization: TextCapitalization.words,
               maxLines: 2,
+              maxLength: 300,
               decoration: const InputDecoration(labelText: 'Address'),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _mobile,
               keyboardType: TextInputType.phone,
+              maxLength: 20,
               decoration: const InputDecoration(labelText: 'Mobile Number', prefixIcon: Icon(Icons.call_outlined)),
             ),
             const SizedBox(height: 12),
@@ -317,6 +323,7 @@ class _CartScreenState extends State<CartScreen> {
               controller: _note,
               textCapitalization: TextCapitalization.sentences,
               maxLines: 2,
+              maxLength: 500,
               decoration: const InputDecoration(
                 labelText: 'Note / Instructions',
                 prefixIcon: Icon(Icons.sticky_note_2_outlined),

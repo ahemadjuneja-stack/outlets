@@ -56,14 +56,21 @@ class OrdersProvider extends ChangeNotifier {
     }
     final now = nowMs();
     final total = cartItems.fold<double>(0.0, (a, i) => a + i.rate * i.qty);
+    // Safety net: the checkout fields already have maxLength, but other
+    // callers can pass longer strings. Truncate to the exact firestore.rules
+    // limits so a long value can never make the whole order unsyncable.
+    String fit(String s, int max) => s.trim().length <= max
+        ? s.trim()
+        : s.trim().substring(0, max);
+
     final order = Order(
       id: id,
-      customerName: customerName.trim(),
-      shopName: shopName.trim(),
-      city: city.trim(),
-      address: address.trim(),
-      mobile: mobile.trim(),
-      note: note.trim(),
+      customerName: fit(customerName, 120),
+      shopName: fit(shopName, 120),
+      city: fit(city, 80),
+      address: fit(address, 300),
+      mobile: fit(mobile, 20),
+      note: fit(note, 500),
       status: 'new',
       total: total,
       itemsCount: cartItems.length,

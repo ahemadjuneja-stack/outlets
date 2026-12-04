@@ -51,6 +51,10 @@ class ImageStore {
   /// but small, so both local storage and the Firestore-synced base64 stay
   /// light. The SAME compressed bytes are stored on disk and synced - the
   /// heavy original never enters the app.
+  /// Hard cap enforced by firestore.rules photoOk(). Anything longer is
+  /// rejected by the server, so it must never leave this device.
+  static const int maxSyncedBase64 = 900000;
+
   static Future<ImportedPhoto> import(
     String srcPath, {
     int maxEdge = 1280,
@@ -59,29 +63,63 @@ class ImageStore {
     await init();
     final name = _newName('.jpg');
     final dst = File(p.join(_docsPath, 'images', name));
-    String? b64;
-    try {
-      final compressed = await FlutterImageCompress.compressWithFile(
-        srcPath,
-        minWidth: maxEdge,
-        minHeight: maxEdge,
-        quality: quality,
-        format: CompressFormat.jpeg,
-      );
-      if (compressed != null && compressed.isNotEmpty) {
-        // Store the compressed image (not the original).
-        await dst.writeAsBytes(compressed, flush: true);
-        b64 = base64Encode(compressed);
+
+    // Compress progressively harder until the base64 fits the Firestore
+    // rule cap. The local file always keeps the photo; only the SYNCED
+    // copy is rejected (base64 = null) when even the smallest attempt is
+    // too big - one huge photo must never block the whole catalog.
+    const attempts = [
+      (edge: 1280, quality: 70),
+      (edge: 1024, quality: 60),
+      (edge: 800, quality: 50),
+      (edge: 640, quality: 40),
+    ];
+    List<int>? bestBytes;
+    String? bestB64;
+    for (final a in attempts) {
+      final edge = a.edge < maxEdge ? a.edge : maxEdge;
+      final q = a.quality < quality ? a.quality : quality;
+      try {
+        final bytes = await FlutterImageCompress.compressWithFile(
+          srcPath,
+          minWidth: edge,
+          minHeight: edge,
+          quality: q,
+          format: CompressFormat.jpeg,
+        );
+        if (bytes == null || bytes.isEmpty) continue;
+        final b64 = base64Encode(bytes);
+        final fits = b64.length <= maxSyncedBase64;
+        if (fits) {
+          bestBytes = bytes;
+          bestB64 = b64;
+          break;
+        }
+        if (bestBytes == null || bytes.length < bestBytes.length) {
+          bestBytes = bytes;
+          bestB64 = b64;
+        }
+      } catch (_) {
+        // Compression is optional; the local file is already safe.
       }
-    } catch (_) {
-      // Compression is optional; the local file is already safe.
     }
-    if (b64 == null) {
-      // Fallback: keep the original file, sync only if small enough.
-      await File(srcPath).copy(dst.path);
-      b64 = await _smallOriginalFallback(dst);
+
+    if (bestBytes != null) {
+      await dst.writeAsBytes(bestBytes, flush: true);
+      return ImportedPhoto(
+        relPath: 'images/$name',
+        // Too big to sync: keep it local-only instead of sending a write
+        // Firestore will certainly reject.
+        base64: (bestB64?.length ?? 0) <= maxSyncedBase64 ? bestB64 : null,
+      );
     }
-    return ImportedPhoto(relPath: 'images/$name', base64: b64);
+
+    // Fallback: keep the original file, sync only if small enough.
+    await File(srcPath).copy(dst.path);
+    return ImportedPhoto(
+      relPath: 'images/$name',
+      base64: await _smallOriginalFallback(dst),
+    );
   }
 
   static Future<String?> _smallOriginalFallback(File f) async {
