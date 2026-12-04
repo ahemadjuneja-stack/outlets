@@ -177,6 +177,7 @@ class _CartScreenState extends State<CartScreen> {
                           // thumb was decoded at ~1080 px before (~15x
                           // oversampling on every cart row).
                           child: SyncedImage(
+                            photoPath: first.photoPath,
                             photoBase64: first.photoBase64,
                             width: 74,
                             height: 74,

@@ -15,6 +15,35 @@ class LocalDb {
 
   Database? _db;
 
+  /// LEAN projections used by every list query. `photo_base64` (up to
+  /// 900 KB per row) is deliberately absent: 1000 products used to put
+  /// ~100 MB of base64 in the heap on every reload. The file is the
+  /// source of truth; the base64 column is read one row at a time only
+  /// for a Firestore push or a missing-file fallback.
+  static const List<String> _categoryCols = [
+    'id', 'name', 'photo_path', 'sort_index', 'deleted', 'dirty', 'updated_at'
+  ];
+  static const List<String> _subcategoryCols = [
+    'id', 'category_id', 'name', 'photo_path', 'sort_index', 'deleted',
+    'dirty', 'updated_at'
+  ];
+  static const List<String> _productCols = [
+    'id', 'subcategory_id', 'name', 'rate', 'sizes', 'variants',
+    'variant_qty', 'stockout_variants', 'photo_path', 'stock_out', 'deleted',
+    'dirty', 'updated_at'
+  ];
+  static const List<String> _cartCols = [
+    'id', 'product_id', 'name', 'rate', 'size', 'variant', 'qty', 'photo_path'
+  ];
+  static const List<String> _orderCols = [
+    'id', 'customer_name', 'shop_name', 'city', 'address', 'mobile', 'note',
+    'status', 'total', 'items_count', 'created_at', 'updated_at', 'dirty'
+  ];
+  static const List<String> _orderItemCols = [
+    'id', 'order_id', 'product_id', 'name', 'rate', 'size', 'variant', 'qty',
+    'photo_path'
+  ];
+
   Future<Database> get database async {
     _db ??= await _open();
     return _db!;
@@ -25,8 +54,18 @@ class LocalDb {
     final path = p.join(await getDatabasesPath(), 'outlet_v1.db');
     return openDatabase(
       path,
-      version: 2,
+      version: 3,
       onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 3) {
+          // v3: cart / order line items keep the photo as a FILE path,
+          // so list queries no longer haul base64 into memory.
+          for (final t in ['cart_items', 'order_items']) {
+            final cols = await db.rawQuery('PRAGMA table_info($t)');
+            if (!cols.any((c) => c['name'] == 'photo_path')) {
+              await db.execute('ALTER TABLE $t ADD COLUMN photo_path TEXT');
+            }
+          }
+        }
         if (oldVersion < 2) {
           // v2: per-variant default quantity, per-variant out-of-stock
           // labels and the order customer note.
@@ -99,6 +138,7 @@ class LocalDb {
             size TEXT DEFAULT '',
             variant TEXT DEFAULT '',
             qty INTEGER NOT NULL DEFAULT 1,
+            photo_path TEXT,
             photo_base64 TEXT
           )
         ''');
@@ -129,6 +169,7 @@ class LocalDb {
             size TEXT DEFAULT '',
             variant TEXT DEFAULT '',
             qty INTEGER NOT NULL DEFAULT 1,
+            photo_path TEXT,
             photo_base64 TEXT
           )
         ''');
@@ -154,6 +195,7 @@ class LocalDb {
     final db = await database;
     final rows = await db.query(
       'categories',
+      columns: _categoryCols,
       where: 'deleted = 0',
       orderBy: 'sort_index ASC, name COLLATE NOCASE ASC',
     );
@@ -164,6 +206,7 @@ class LocalDb {
     final db = await database;
     final rows = await db.query(
       'subcategories',
+      columns: _subcategoryCols,
       where: 'deleted = 0',
       orderBy: 'sort_index ASC, name COLLATE NOCASE ASC',
     );
@@ -174,6 +217,7 @@ class LocalDb {
     final db = await database;
     final rows = await db.query(
       'products',
+      columns: _productCols,
       where: 'deleted = 0',
       orderBy: 'updated_at DESC',
     );
@@ -182,19 +226,22 @@ class LocalDb {
 
   Future<List<Category>> dirtyCategories() async {
     final db = await database;
-    final rows = await db.query('categories', where: 'dirty = 1', limit: 300);
+    final rows = await db.query('categories',
+        columns: _categoryCols, where: 'dirty = 1', limit: 300);
     return rows.map(Category.fromMap).toList();
   }
 
   Future<List<Subcategory>> dirtySubcategories() async {
     final db = await database;
-    final rows = await db.query('subcategories', where: 'dirty = 1', limit: 300);
+    final rows = await db.query('subcategories',
+        columns: _subcategoryCols, where: 'dirty = 1', limit: 300);
     return rows.map(Subcategory.fromMap).toList();
   }
 
   Future<List<Product>> dirtyProducts() async {
     final db = await database;
-    final rows = await db.query('products', where: 'dirty = 1', limit: 300);
+    final rows = await db.query('products',
+        columns: _productCols, where: 'dirty = 1', limit: 300);
     return rows.map(Product.fromMap).toList();
   }
 
@@ -232,13 +279,35 @@ class LocalDb {
     return n > 0;
   }
 
+  /// ONE row's base64, loaded only for a Firestore push or when the
+  /// photo file is missing. Never call this in a list loop.
+  Future<String?> photoBase64For(String table, String id) async {
+    if (!const {'categories', 'subcategories', 'products'}.contains(table)) {
+      return null;
+    }
+    final db = await database;
+    final rows = await db.query(table,
+        columns: ['photo_base64'], where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return null;
+    return rows.first['photo_base64'] as String?;
+  }
+
+  Future<String?> orderItemPhotoBase64(int itemId) async {
+    final db = await database;
+    final rows = await db.query('order_items',
+        columns: ['photo_base64'], where: 'id = ?', whereArgs: [itemId], limit: 1);
+    if (rows.isEmpty) return null;
+    return rows.first['photo_base64'] as String?;
+  }
+
   // ------------------------------------------------------------------
   // Cart
   // ------------------------------------------------------------------
 
   Future<List<CartItem>> cartItems() async {
     final db = await database;
-    final rows = await db.query('cart_items', orderBy: 'id ASC');
+    final rows = await db.query('cart_items',
+        columns: _cartCols, orderBy: 'id ASC');
     return rows.map(CartItem.fromMap).toList();
   }
 
@@ -246,6 +315,7 @@ class LocalDb {
     final db = await database;
     final rows = await db.query(
       'cart_items',
+      columns: _cartCols,
       where: 'product_id = ? AND size = ? AND variant = ?',
       whereArgs: [productId, size, variant],
       limit: 1,
@@ -284,19 +354,24 @@ class LocalDb {
 
   Future<List<Order>> allOrders() async {
     final db = await database;
-    final rows = await db.query('orders', orderBy: 'created_at DESC');
+    final rows = await db.query('orders',
+        columns: _orderCols, orderBy: 'created_at DESC');
     return rows.map(Order.fromMap).toList();
   }
 
   Future<List<OrderItem>> orderItems(String orderId) async {
     final db = await database;
-    final rows = await db.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+    final rows = await db.query('order_items',
+        columns: _orderItemCols,
+        where: 'order_id = ?',
+        whereArgs: [orderId]);
     return rows.map(OrderItem.fromMap).toList();
   }
 
   Future<List<Order>> dirtyOrders() async {
     final db = await database;
-    final rows = await db.query('orders', where: 'dirty = 1', limit: 100);
+    final rows = await db.query('orders',
+        columns: _orderCols, where: 'dirty = 1', limit: 100);
     final out = <Order>[];
     for (final r in rows) {
       final items = await orderItems(r['id'] as String);

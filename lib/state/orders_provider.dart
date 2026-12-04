@@ -86,7 +86,9 @@ class OrdersProvider extends ChangeNotifier {
                 size: c.size,
                 variant: c.variant,
                 qty: c.qty,
-                photoBase64: c.photoBase64,
+                photoPath: c.photoPath,
+                // No base64 copy: the file is the source of truth and
+                // sync loads it only when pushing this order.
               ))
           .toList(),
     );

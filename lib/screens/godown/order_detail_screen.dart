@@ -63,32 +63,22 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     } catch (_) {}
     final out = <OrderItem>[];
     for (final it in items) {
-      var photoBase64 = it.photoBase64;
-      String? photoPath;
-      if ((photoBase64 == null || photoBase64.isEmpty) && it.productId.isNotEmpty) {
+      if (it.photoPath == null && it.productId.isNotEmpty) {
         final live = catalog.productById(it.productId);
         final snap = tombs[it.productId];
-        final b64 = live?.photoBase64 ?? (snap?['photo_base64'] as String?);
-        if (b64 != null && b64.isNotEmpty) photoBase64 = b64;
-        photoPath = live?.photoPath ?? (snap?['photo_path'] as String?);
-        if (photoPath != null && photoPath.isEmpty) photoPath = null;
-        if (photoPath != null && it.dbId != null) _photoPaths[it.dbId] = photoPath;
+        final path = live?.photoPath ?? (snap?['photo_path'] as String?);
+        if (path != null && path.isNotEmpty) {
+          it.photoPath = path;
+          if (it.dbId != null) _photoPaths[it.dbId] = path;
+        }
+        // Base64 only as a fallback when no file can be found. It is
+        // never loaded for the order LIST, only for this detail screen.
+        if (it.photoBase64 == null || it.photoBase64!.isEmpty) {
+          final b64 = live?.photoBase64 ?? (snap?['photo_base64'] as String?);
+          if (b64 != null && b64.isNotEmpty) it.photoBase64 = b64;
+        }
       }
-      if (photoBase64 == it.photoBase64) {
-        out.add(it);
-      } else {
-        out.add(OrderItem(
-          dbId: it.dbId,
-          orderId: it.orderId,
-          productId: it.productId,
-          name: it.name,
-          rate: it.rate,
-          size: it.size,
-          variant: it.variant,
-          qty: it.qty,
-          photoBase64: photoBase64,
-        ));
-      }
+      out.add(it);
     }
     return out;
   }
@@ -650,6 +640,7 @@ class _OrderImageViewerState extends State<_OrderImageViewer> {
                                 }
                               : null,
                           child: SyncedImage(
+                            photoPath: cur.photoPath,
                             photoBase64: cur.photoBase64,
                             fit: BoxFit.contain,
                             cacheWidth: cacheW,

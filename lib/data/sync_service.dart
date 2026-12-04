@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
 import 'crash_reporter.dart';
+import 'image_store.dart';
 import 'local_db.dart';
 
 /// One document that could not be synced. Intentionally carries only an
@@ -32,6 +33,14 @@ class SyncFailure {
 class _WriteOutcome {
   final Map<String, dynamic>? remote;
   const _WriteOutcome({this.remote});
+}
+
+/// (server time, document id) - the id breaks ties when several docs
+/// were written in the same microsecond, so pagination skips nothing.
+class _PullCursor {
+  final int us;
+  final String id;
+  const _PullCursor(this.us, this.id);
 }
 
 /// One pending item-document write (data == null means delete).
@@ -73,6 +82,11 @@ class SyncService extends ChangeNotifier {
 
   /// True when the last run could not push everything.
   bool lastPushFailed = false;
+
+  /// Bumped only when a pull actually applied a changed document. The
+  /// home shell watches this instead of reloading all providers after
+  /// every sync tick (which used to re-read 1000 photos for nothing).
+  int dataRevision = 0;
 
   /// Failures from the latest run, newest last. Capped so a long offline
   /// streak cannot grow the list without bound.
@@ -168,12 +182,61 @@ class SyncService extends ChangeNotifier {
   /// Server-assigned sync cursor in milliseconds. Old documents written
   /// before syncedAt existed return 0 and are covered by the one-time
   /// full re-pull.
-  int _syncedAtMs(Map<String, dynamic>? d) {
+  /// Page size for every pull query. Line items are fetched per order,
+  /// so orders use a smaller page to bound one run's work.
+  static const int _pullPageSize = 100;
+  static const int _orderPageSize = 25;
+
+  int _syncedAtUs(Map<String, dynamic>? d) {
     final v = d?['syncedAt'];
-    if (v is Timestamp) return v.millisecondsSinceEpoch;
-    if (v is DateTime) return v.millisecondsSinceEpoch;
-    if (v is num) return v.toInt();
-    return 0;
+    if (v is Timestamp) return v.microsecondsSinceEpoch;
+    if (v is DateTime) return v.microsecondsSinceEpoch;
+    if (v is num) return v.toInt() * 1000; // legacy int (ms)
+    return 0; // legacy doc with no syncedAt at all
+  }
+
+  bool _cursorAfter(_PullCursor a, _PullCursor b) =>
+      a.us > b.us || (a.us == b.us && a.id.compareTo(b.id) > 0);
+
+  _PullCursor? _readPullCursor(SharedPreferences prefs, String key) {
+    final v = prefs.get(key);
+    if (v is String) {
+      try {
+        final m = jsonDecode(v) as Map<String, dynamic>;
+        return _PullCursor(m['us'] as int, m['id'] as String);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (v is int) return _PullCursor(v * 1000, ''); // old ms cursor
+    return null;
+  }
+
+  Future<void> _writePullCursor(
+          SharedPreferences prefs, String key, _PullCursor c) =>
+      prefs.setString(
+          key, jsonEncode(<String, dynamic>{'us': c.us, 'id': c.id}));
+
+  Query<Map<String, dynamic>> _pullPageQuery(
+    Query<Map<String, dynamic>> col,
+    bool fullRepull,
+    _PullCursor? cursor,
+    int pageSize,
+  ) {
+    // Full re-pull must NOT filter/order by syncedAt: legacy documents
+    // without that field would be invisible. Order by document id only.
+    final ordered = fullRepull
+        ? col.orderBy(FieldPath.documentId)
+        : col.orderBy('syncedAt').orderBy(FieldPath.documentId);
+    final c = cursor == null
+        ? ordered
+        : fullRepull
+            ? ordered.startAfter(<Object?>[cursor.id])
+            : ordered.startAfter(<Object?>[
+                Timestamp.fromMicrosecondsSinceEpoch(cursor.us),
+                cursor.id,
+              ]);
+    return c.limit(pageSize);
   }
 
   // ------------------------------------------------------------------
@@ -248,6 +311,7 @@ class SyncService extends ChangeNotifier {
     required String Function(T) idOf,
     required int Function(T) updatedAtOf,
     required Map<String, dynamic> Function(T) toRemote,
+    required Future<void> Function(T) loadPhoto,
     required Future<bool> Function(String id, int updatedAt) clearDirty,
     required Future<void> Function(String id, Map<String, dynamic> remote) adopt,
   }) async {
@@ -256,6 +320,9 @@ class SyncService extends ChangeNotifier {
       final localUpdated = updatedAtOf(row);
       try {
         final ref = FirebaseFirestore.instance.doc('vendors/$uid/$collection/$id');
+        // Only NOW (one row at a time, for a push) do we load the photo.
+        await loadPhoto(row);
+        final remoteData = toRemote(row);
         final outcome =
             await FirebaseFirestore.instance.runTransaction((tx) async {
           final remote = await tx.get(ref);
@@ -266,7 +333,7 @@ class SyncService extends ChangeNotifier {
           // clock. That makes the pull cursor reliable even when a doc
           // was created days ago offline and uploaded late.
           tx.set(ref, {
-            ...toRemote(row),
+            ...remoteData,
             'syncedAt': FieldValue.serverTimestamp(),
           });
           return const _WriteOutcome();
@@ -274,6 +341,7 @@ class SyncService extends ChangeNotifier {
         if (outcome.remote != null) {
           // Another device won: take its version instead of overwriting.
           await adopt(id, outcome.remote!);
+          dataRevision++;
         } else {
           // Edit while the request was in flight? Leave dirty=1 so the
           // newer row is pushed on the next cycle.
@@ -295,6 +363,10 @@ class SyncService extends ChangeNotifier {
       idOf: (c) => c.id,
       updatedAtOf: (c) => c.updatedAt,
       toRemote: (c) => c.toRemoteMap(),
+      loadPhoto: (c) async {
+        c.photoBase64 = await ImageStore.base64OfRel(c.photoPath) ??
+            await LocalDb.I.photoBase64For('categories', c.id);
+      },
       clearDirty: (id, ts) => LocalDb.I.clearDirty('categories', id, ts),
       adopt: (id, d) =>
           LocalDb.I.upsertCategoryRemote(_categoryDocToLocal(id, d)),
@@ -311,6 +383,10 @@ class SyncService extends ChangeNotifier {
       idOf: (s) => s.id,
       updatedAtOf: (s) => s.updatedAt,
       toRemote: (s) => s.toRemoteMap(),
+      loadPhoto: (s) async {
+        s.photoBase64 = await ImageStore.base64OfRel(s.photoPath) ??
+            await LocalDb.I.photoBase64For('subcategories', s.id);
+      },
       clearDirty: (id, ts) => LocalDb.I.clearDirty('subcategories', id, ts),
       adopt: (id, d) =>
           LocalDb.I.upsertSubcategoryRemote(_subcategoryDocToLocal(id, d)),
@@ -327,6 +403,10 @@ class SyncService extends ChangeNotifier {
       idOf: (p) => p.id,
       updatedAtOf: (p) => p.updatedAt,
       toRemote: (p) => p.toRemoteMap(),
+      loadPhoto: (p) async {
+        p.photoBase64 = await ImageStore.base64OfRel(p.photoPath) ??
+            await LocalDb.I.photoBase64For('products', p.id);
+      },
       clearDirty: (id, ts) => LocalDb.I.clearDirty('products', id, ts),
       adopt: (id, d) =>
           LocalDb.I.upsertProductRemote(_productDocToLocal(id, d)),
@@ -352,6 +432,7 @@ class SyncService extends ChangeNotifier {
           // A newer version lives on another device: adopt it instead of
           // overwriting it with this older local copy.
           await _adoptRemoteOrder(o.id, remoteData!, itemsRef);
+          dataRevision++;
           await LocalDb.I.clearOrderDirty(o.id, localUpdated);
           continue;
         }
@@ -359,7 +440,7 @@ class SyncService extends ChangeNotifier {
         final remoteItemsSnap =
             await itemsRef.get(const GetOptions(source: Source.server));
         final ops =
-            _mergeOrderItems(o, itemsRef, remoteItemsSnap.docs);
+            await _mergeOrderItems(o, itemsRef, remoteItemsSnap.docs);
 
         // status is monotonic: once packed, never go back to 'new'.
         final status = (o.status == 'packed' ||
@@ -397,6 +478,7 @@ class SyncService extends ChangeNotifier {
           final fresh = await ref.get(const GetOptions(source: Source.server));
           if (fresh.data() != null) {
             await _adoptRemoteOrder(o.id, fresh.data()!, itemsRef);
+            dataRevision++;
           }
         }
       } catch (e, s) {
@@ -438,11 +520,11 @@ class SyncService extends ChangeNotifier {
   /// - remote-only items are treated as removals made on THIS device
   ///   (we only get here when the local copy is at least as new),
   /// - remote doc ids are reused so unrelated items keep their history.
-  List<_ItemOp> _mergeOrderItems(
+  Future<List<_ItemOp>> _mergeOrderItems(
     Order o,
     CollectionReference<Map<String, dynamic>> itemsRef,
     List<QueryDocumentSnapshot<Map<String, dynamic>>> remoteDocs,
-  ) {
+  ) async {
     final idByKey = <String, String>{};
     for (final d in remoteDocs) {
       idByKey.putIfAbsent(_itemKey(d.data()), () => d.id);
@@ -451,6 +533,15 @@ class SyncService extends ChangeNotifier {
     final ops = <_ItemOp>[];
     for (final item in o.items) {
       final plain = item.toRemoteMap();
+      // Load the item photo FILE only for this push (one item at a time),
+      // falling back to the DB base64 column for rows synced from another
+      // device. List queries never hold these strings.
+      String? b64;
+      if (item.dbId != null) {
+        b64 = await ImageStore.base64OfRel(item.photoPath) ??
+            await LocalDb.I.orderItemPhotoBase64(item.dbId!);
+      }
+      plain['photoBase64'] = b64;
       final bytes = _opBytes(plain); // size BEFORE adding the sentinel
       final data = Map<String, dynamic>.from(plain)
         ..['syncedAt'] = FieldValue.serverTimestamp();
@@ -595,52 +686,61 @@ class SyncService extends ChangeNotifier {
     bool fullRepull,
   ) async {
     try {
-      final last = prefs.getInt(_orderCursorKey) ?? 0;
-      final Query<Map<String, dynamic>> query = fullRepull
-          ? col
-          : col.where(
-              'syncedAt',
-              isGreaterThan: Timestamp.fromMillisecondsSinceEpoch(last),
-            );
-      final snap = await query.get(const GetOptions(source: Source.server));
-      final historyCutoff =
-          DateTime.now().millisecondsSinceEpoch - 31 * 24 * 3600 * 1000;
-      var maxSynced = last;
+      final start = fullRepull ? null : _readPullCursor(prefs, _orderCursorKey);
+      _PullCursor? lastApplied;
       var hadFailure = false;
       var incomplete = false;
-      for (final d in snap.docs) {
-        final data = d.data();
-        final created = ((data['createdAt'] as num?) ?? 0).toInt();
-        final synced = _syncedAtMs(data);
-        if (created < historyCutoff) {
-          if (synced > maxSynced) maxSynced = synced;
-          continue; // intentionally expired from history
-        }
-        try {
-          final itemsSnap = await d.reference
-              .collection('items')
-              .get(const GetOptions(source: Source.server));
-          final want = ((data['itemsCount'] as num?) ?? 0).toInt();
-          if (itemsSnap.docs.length < want) {
-            // Item chunks are still being written (or a crash cut them
-            // short): this is NOT a valid order yet. Keep the cursor
-            // BEHIND it so the next pull retries - never advance past it.
-            incomplete = true;
+      final historyCutoff =
+          DateTime.now().millisecondsSinceEpoch - 31 * 24 * 3600 * 1000;
+
+      while (true) {
+        final snap = await _pullPageQuery(
+          col, fullRepull, lastApplied ?? start, _orderPageSize,
+        ).get(const GetOptions(source: Source.server));
+        if (snap.docs.isEmpty) break;
+        for (final d in snap.docs) {
+          final data = d.data();
+          final created = ((data['createdAt'] as num?) ?? 0).toInt();
+          final cursor = _PullCursor(_syncedAtUs(data), d.id);
+          if (created < historyCutoff) {
+            lastApplied = cursor; // intentionally expired from history
             continue;
           }
-          final items = itemsSnap.docs
-              .map((it) => _orderItemDocToLocal(it.data()))
-              .toList();
-          await LocalDb.I.upsertOrderRemote(_orderDocToLocal(d.id, data), items);
-          if (synced > maxSynced) maxSynced = synced;
-        } catch (e, s) {
-          hadFailure = true;
-          await _report('order', d.id, e, s);
+          try {
+            final itemsSnap = await d.reference
+                .collection('items')
+                .get(const GetOptions(source: Source.server));
+            final want = ((data['itemsCount'] as num?) ?? 0).toInt();
+            if (itemsSnap.docs.length < want) {
+              // Item chunks are still being written (or a crash cut them
+              // short). Keep the cursor BEHIND this order and retry it
+              // on the next pull instead of skipping it forever.
+              incomplete = true;
+              break;
+            }
+            final items = itemsSnap.docs
+                .map((it) => _orderItemDocToLocal(it.data()))
+                .toList();
+            final changed = await LocalDb.I.upsertOrderRemote(
+                _orderDocToLocal(d.id, data), items);
+            if (changed) dataRevision++;
+            lastApplied = cursor;
+          } catch (e, s) {
+            hadFailure = true;
+            await _report('order', d.id, e, s);
+            break; // keep the cursor BEHIND the failing doc
+          }
+        }
+        if (hadFailure || incomplete || snap.docs.length < _orderPageSize) {
+          break;
         }
       }
-      // A failed/incomplete order must be seen again on the next pull.
-      if (!hadFailure && !incomplete && maxSynced > last) {
-        await prefs.setInt(_orderCursorKey, maxSynced);
+
+      if (!hadFailure &&
+          !incomplete &&
+          lastApplied != null &&
+          (start == null || _cursorAfter(lastApplied, start))) {
+        await _writePullCursor(prefs, _orderCursorKey, lastApplied);
       }
       return !hadFailure && !incomplete;
     } catch (e, s) {
@@ -658,29 +758,34 @@ class SyncService extends ChangeNotifier {
     bool fullRepull,
   ) async {
     try {
-      final last = prefs.getInt(prefKey) ?? 0;
-      final Query<Map<String, dynamic>> query = fullRepull
-          ? col
-          : col.where(
-              'syncedAt',
-              isGreaterThan: Timestamp.fromMillisecondsSinceEpoch(last),
-            );
-      final snap = await query.get(const GetOptions(source: Source.server));
-      var maxSynced = last;
+      final start = fullRepull ? null : _readPullCursor(prefs, prefKey);
+      _PullCursor? lastApplied;
       var hadFailure = false;
-      for (final d in snap.docs) {
-        final data = d.data();
-        final synced = _syncedAtMs(data);
-        try {
-          await apply(d.id, data);
-          if (synced > maxSynced) maxSynced = synced;
-        } catch (e, s) {
-          hadFailure = true;
-          await _report(entity, d.id, e, s);
+
+      while (true) {
+        final snap = await _pullPageQuery(
+          col, fullRepull, lastApplied ?? start, _pullPageSize,
+        ).get(const GetOptions(source: Source.server));
+        if (snap.docs.isEmpty) break;
+        for (final d in snap.docs) {
+          final data = d.data();
+          try {
+            await apply(d.id, data);
+            dataRevision++; // HomeShell reloads only when this changes
+            lastApplied = _PullCursor(_syncedAtUs(data), d.id);
+          } catch (e, s) {
+            hadFailure = true;
+            await _report(entity, d.id, e, s);
+            break; // keep the cursor BEHIND the failing doc
+          }
         }
+        if (hadFailure || snap.docs.length < _pullPageSize) break;
       }
-      if (!hadFailure && maxSynced > last) {
-        await prefs.setInt(prefKey, maxSynced);
+
+      if (!hadFailure &&
+          lastApplied != null &&
+          (start == null || _cursorAfter(lastApplied, start))) {
+        await _writePullCursor(prefs, prefKey, lastApplied);
       }
       return !hadFailure;
     } catch (e, s) {

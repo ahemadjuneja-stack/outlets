@@ -248,7 +248,11 @@ class CartItem {
   final String size;
   final String variant;
   int qty;
-  final String? photoBase64;
+  /// Private-storage file of the product photo. The FILE is the source of
+  /// truth; base64 is only a transport copy for Firestore and is loaded
+  /// on demand, never held in a 1000-row list.
+  String? photoPath;
+  String? photoBase64;
 
   CartItem({
     this.dbId,
@@ -258,6 +262,7 @@ class CartItem {
     this.size = '',
     this.variant = '',
     this.qty = 1,
+    this.photoPath,
     this.photoBase64,
   });
 
@@ -269,6 +274,7 @@ class CartItem {
         size: (m['size'] ?? '') as String,
         variant: (m['variant'] ?? '') as String,
         qty: (m['qty'] as int? ?? 1),
+        photoPath: m['photo_path'] as String?,
         photoBase64: m['photo_base64'] as String?,
       );
 
@@ -279,6 +285,7 @@ class CartItem {
         'size': size,
         'variant': variant,
         'qty': qty,
+        'photo_path': photoPath,
         'photo_base64': photoBase64,
       };
 }
@@ -292,7 +299,10 @@ class OrderItem {
   final String size;
   final String variant;
   final int qty;
-  final String? photoBase64;
+  /// File in private storage (preferred) + base64 transport copy (loaded
+  /// only when pushing to Firestore, never in list queries).
+  String? photoPath;
+  String? photoBase64;
 
   OrderItem({
     this.dbId,
@@ -303,6 +313,7 @@ class OrderItem {
     this.size = '',
     this.variant = '',
     required this.qty,
+    this.photoPath,
     this.photoBase64,
   });
 
@@ -315,6 +326,7 @@ class OrderItem {
         size: (m['size'] ?? '') as String,
         variant: (m['variant'] ?? '') as String,
         qty: (m['qty'] as int? ?? 1),
+        photoPath: m['photo_path'] as String?,
         photoBase64: m['photo_base64'] as String?,
       );
 
@@ -326,6 +338,7 @@ class OrderItem {
         'size': size,
         'variant': variant,
         'qty': qty,
+        'photo_path': photoPath,
         'photo_base64': photoBase64,
       };
 

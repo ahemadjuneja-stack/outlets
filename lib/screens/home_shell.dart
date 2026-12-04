@@ -44,6 +44,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   /// Set when both device slots are busy with RUNNING apps.
   bool _deviceLimitHit = false;
 
+  /// Last applied sync revision. A sync tick that changed nothing must
+  /// NOT re-read every product photo from SQLite.
+  int _lastRevision = -1;
+
   @override
   void initState() {
     super.initState();
@@ -92,8 +96,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (uid == null) return;
 
     _reloadAll();
+    _lastRevision = SyncService.I.dataRevision;
     SyncService.I.attach(uid);
-    SyncService.I.onSyncDone = _reloadAll;
+    SyncService.I.onSyncDone = _onSyncDone;
     // Fire and forget - ACTIVE session registration (a slot only counts
     // while the app is actually running on that phone).
     final ok = await DeviceSession.I.register(uid);
@@ -107,6 +112,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (!mounted) return;
     // First OTA check of this session (silent pre-download + prompt).
     backgroundUpdateCheck(context);
+  }
+
+  /// Called after every sync run. Reload the UI ONLY if a pull actually
+  /// applied a changed document (or the vendor switch reset the data).
+  void _onSyncDone() {
+    if (!mounted) return;
+    if (SyncService.I.dataRevision == _lastRevision) return;
+    _lastRevision = SyncService.I.dataRevision;
+    _reloadAll();
   }
 
   void _reloadAll() {

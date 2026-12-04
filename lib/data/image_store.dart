@@ -130,6 +130,21 @@ class ImageStore {
     return null;
   }
 
+  /// Base64 of a stored photo FILE, used only when pushing to Firestore.
+  /// The DB's `photo_base64` column is the fallback for rows that came
+  /// from another device; on-device photos always come from the file.
+  static Future<String?> base64OfRel(String? rel) async {
+    if (rel == null || rel.isEmpty) return null;
+    try {
+      final bytes = await File(absPathOf(rel)).readAsBytes();
+      // 675000 bytes -> base64 <= 900000 chars (firestore.rules cap).
+      if (bytes.isEmpty || bytes.length > 675000) return null;
+      return base64Encode(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Writes a synced base64 photo into private storage and returns the
   /// relative path. Used when pulling catalog data from other devices.
   static Future<String?> saveFromBase64(String? b64) async {

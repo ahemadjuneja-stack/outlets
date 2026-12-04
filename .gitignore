@@ -36,6 +36,9 @@ android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 # Node (Firestore rules tests)
 rules-tests/node_modules/
 
+# Dart memory benchmark artifact
+tools/memory_bench/bench_exe
+
 # Misc
 .DS_Store
 *.log

@@ -87,7 +87,9 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
           size: '',
           variant: label,
           qty: step,
-          photoBase64: p.photoBase64,
+          // The FILE is the photo source; base64 is only loaded later
+          // for the Firestore push, one line item at a time.
+          photoPath: p.photoPath,
         ));
   }
 
