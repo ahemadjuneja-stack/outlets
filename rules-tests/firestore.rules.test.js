@@ -16,6 +16,7 @@ const {
   assertFails,
   assertSucceeds,
 } = require('@firebase/rules-unit-testing');
+const { serverTimestamp, Timestamp } = require('firebase/firestore');
 
 const PROJECT_ID = 'outlet-rules-test';
 const VENDOR = 'vendor-1';
@@ -292,6 +293,109 @@ test('5. verbatim toRemoteMap() payloads are accepted for every entity', async (
   await assertSucceeds(db.doc(own('products/p1')).set(productDoc()));
   await assertSucceeds(db.doc(own('orders/o1')).set(orderDoc()));
   await assertSucceeds(db.doc(own('orders/o1/items/i1')).set(itemDoc()));
+});
+
+test('6a. syncedAt server timestamp is accepted, a forged Timestamp is rejected', async () => {
+  const db = owner().firestore();
+  await assertSucceeds(
+    db
+      .doc(own('categories/c1'))
+      .set({ ...categoryDoc(), syncedAt: serverTimestamp() }),
+  );
+  await assertFails(
+    db
+      .doc(own('categories/c2'))
+      .set({ ...categoryDoc(), syncedAt: Timestamp.fromMillis(123) }),
+  );
+  await assertSucceeds(
+    db
+      .doc(own('orders/o1'))
+      .set({ ...orderDoc(), syncedAt: serverTimestamp() }),
+  );
+  await assertFails(
+    db
+      .doc(own('orders/o2'))
+      .set({ ...orderDoc(), syncedAt: Timestamp.fromMillis(123) }),
+  );
+});
+
+test('6b. legacy documents without syncedAt are still accepted', async () => {
+  // Existing installs push rows that predate the field - the rules
+  // treat a missing syncedAt as valid and the one-time full re-pull
+  // picks them up.
+  const db = owner().firestore();
+  await assertSucceeds(db.doc(own('products/p1')).set(productDoc()));
+  await assertSucceeds(
+    db.doc(own('orders/o1/items/i1')).set(itemDoc()),
+  );
+});
+
+test('7. offline device A order reaches device B via the syncedAt cursor', async () => {
+  // Both contexts are the SAME vendor (two phones on one account).
+  const dbA = owner().firestore();
+  const dbB = owner().firestore();
+
+  // B is online first and creates a newer order by CLIENT clock.
+  const later = Timestamp.now();
+  await assertSucceeds(
+    dbB.doc(own('orders/oB')).set({
+      ...orderDoc({
+        customerName: 'B Shop',
+        shopName: 'B Shop',
+        createdAt: later.toMillis(),
+        updatedAt: later.toMillis(),
+      }),
+      syncedAt: serverTimestamp(),
+    }),
+  );
+  await assertSucceeds(
+    dbB
+      .doc(own('orders/oB/items/0'))
+      .set({ ...itemDoc(), syncedAt: serverTimestamp() }),
+  );
+
+  // B pulls using the SERVER cursor.
+  let cursor = 0;
+  let snap = await dbB
+    .collection(own('orders'))
+    .where('syncedAt', '>', Timestamp.fromMillis(cursor))
+    .get();
+  for (const d of snap.docs) {
+    const t = d.data().syncedAt;
+    if (t && t.toMillis() > cursor) cursor = t.toMillis();
+  }
+  assert.ok(cursor > 0, 'B must have a server-time cursor');
+
+  // A was offline and had created an order with an OLDER client clock.
+  // Coming online now, it uploads with a NEW server timestamp.
+  const oldClient = later.toMillis() - 60 * 60 * 1000;
+  await assertSucceeds(
+    dbA.doc(own('orders/oA')).set({
+      ...orderDoc({
+        customerName: 'A Shop',
+        shopName: 'A Shop',
+        createdAt: oldClient,
+        updatedAt: oldClient,
+      }),
+      syncedAt: serverTimestamp(),
+    }),
+  );
+  await assertSucceeds(
+    dbA
+      .doc(own('orders/oA/items/0'))
+      .set({ ...itemDoc(), syncedAt: serverTimestamp() }),
+  );
+
+  // B pulls again from its syncedAt cursor: A's order is newer on the
+  // SERVER even though its client updatedAt is older than B's.
+  snap = await dbB
+    .collection(own('orders'))
+    .where('syncedAt', '>', Timestamp.fromMillis(cursor))
+    .get();
+  assert.ok(
+    snap.docs.some((d) => d.id === 'oA'),
+    'B must receive A offline order',
+  );
 });
 
 test('6. other field caps reject out-of-range values', async () => {

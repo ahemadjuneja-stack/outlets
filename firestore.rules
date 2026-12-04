@@ -56,6 +56,15 @@ service cloud.firestore {
           && d.get(key, '').size() <= maxLen;
     }
 
+    // Server-assigned sync cursor. Clients write FieldValue.serverTimestamp,
+    // which Firestore resolves to EXACTLY request.time. A client cannot
+    // supply that value itself, so a forged cursor is rejected. Old docs
+    // written before this field existed are still valid (null is allowed).
+    function syncedAtOk(d) {
+      return d.get('syncedAt', null) == null
+          || d.get('syncedAt', null) == request.time;
+    }
+
     // =================== vendor subtree ===================
     // Every path below is deny-by-default: a vendor can ONLY touch its
     // own subtree, and only the specific collections the app uses with
@@ -96,8 +105,9 @@ service cloud.firestore {
           return d.keys().hasOnly(
                    ['isActive', 'expiryDate', 'maxDevices', 'plan',
                     'createdAt', 'updatedAt', 'email', 'name', 'ownerName',
-                    'city', 'phone'])
+                    'city', 'phone', 'syncedAt'])
               && profileOk(d)
+              && syncedAtOk(d)
               && d.get('isActive', null) == true
               && d.get('plan', null) == 'trial'
               && d.get('maxDevices', null) == 2
@@ -119,8 +129,9 @@ service cloud.firestore {
         allow update: if isOwner(vendorId)
                       && changed().hasOnly(
                            ['email', 'updatedAt', 'lastPaymentId', 'lastPaymentAt',
-                            'name', 'ownerName', 'city', 'phone'])
+                            'name', 'ownerName', 'city', 'phone', 'syncedAt'])
                       && profileOk(request.resource.data)
+                      && syncedAtOk(request.resource.data)
                       && (request.resource.data.get('email', null) == null
                           || (request.resource.data.get('email', '') is string
                               && request.resource.data.get('email', '').size() <= 200))
@@ -139,7 +150,8 @@ service cloud.firestore {
       // ---------- device sessions (login slots + heartbeat) ----------
       match /devices/{deviceId} {
         function deviceOk(d) {
-          return d.keys().hasOnly(['platform', 'lastSeen'])
+          return d.keys().hasOnly(['platform', 'lastSeen', 'syncedAt'])
+              && syncedAtOk(d)
               && (d.get('platform', null) == null
                   || (d.get('platform', '') is string
                       && d.get('platform', '').size() <= 20))
@@ -162,9 +174,10 @@ service cloud.firestore {
       match /categories/{docId} {
         function categoryOk(d) {
           return d.keys().hasOnly(['name', 'photoBase64', 'sortIndex',
-                                   'deleted', 'updatedAt'])
+                                   'deleted', 'updatedAt', 'syncedAt'])
               && shortStr(d, 'name', 80)
               && photoOk(d, 'photoBase64')
+              && syncedAtOk(d)
               // CatalogProvider seeds sortIndex with nowMs() (ms since
               // epoch), so the bound must match the timestamp helper -
               // a fixed 1,000,000 cap rejected every new category.
@@ -189,10 +202,11 @@ service cloud.firestore {
       match /subcategories/{docId} {
         function subcategoryOk(d) {
           return d.keys().hasOnly(['categoryId', 'name', 'photoBase64',
-                                   'sortIndex', 'deleted', 'updatedAt'])
+                                   'sortIndex', 'deleted', 'updatedAt', 'syncedAt'])
               && shortStr(d, 'categoryId', 64)
               && shortStr(d, 'name', 80)
               && photoOk(d, 'photoBase64')
+              && syncedAtOk(d)
               // CatalogProvider seeds sortIndex with nowMs() (ms since
               // epoch), so the bound must match the timestamp helper -
               // a fixed 1,000,000 cap rejected every new category.
@@ -217,7 +231,8 @@ service cloud.firestore {
           return d.keys().hasOnly(
                    ['subcategoryId', 'name', 'rate', 'sizes', 'variants',
                     'variantQty', 'stockOutVariants', 'photoBase64',
-                    'stockOut', 'deleted', 'updatedAt'])
+                    'stockOut', 'deleted', 'updatedAt', 'syncedAt'])
+              && syncedAtOk(d)
               && shortStr(d, 'subcategoryId', 64)
               && shortStr(d, 'name', 120)
               && d.get('rate', null) is number
@@ -251,7 +266,8 @@ service cloud.firestore {
           return d.keys().hasOnly(
                    ['customerName', 'shopName', 'city', 'address', 'mobile',
                     'note', 'status', 'total', 'itemsCount', 'createdAt',
-                    'updatedAt'])
+                    'updatedAt', 'syncedAt'])
+              && syncedAtOk(d)
               && shortStr(d, 'customerName', 120)
               && shortStr(d, 'shopName', 120)
               && (d.get('city', null) == null
@@ -294,7 +310,8 @@ service cloud.firestore {
           function itemOk(d) {
             return d.keys().hasOnly(
                      ['productId', 'name', 'rate', 'size', 'variant',
-                      'qty', 'photoBase64'])
+                      'qty', 'photoBase64', 'syncedAt'])
+                && syncedAtOk(d)
                 && shortStr(d, 'productId', 64)
                 && shortStr(d, 'name', 120)
                 && d.get('rate', null) is number

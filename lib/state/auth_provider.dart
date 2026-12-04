@@ -133,10 +133,14 @@ class AuthProvider extends ChangeNotifier {
         // A different vendor used this phone before - wipe the cache.
         await LocalDb.I.wipeAll();
         for (final k in [
+          // Old client-clock cursors.
           'lastPull_categories',
           'lastPull_subcategories',
           'lastPull_products',
           'lastPull_orders',
+          // New server-clock cursors + the one-time re-pull flag: the
+          // next vendor must re-pull everything for its own subtree.
+          ...SyncService.cursorKeys,
           'ota_github_etag_v2',
         ]) {
           await p.remove(k);

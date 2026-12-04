@@ -86,6 +86,24 @@ class SyncService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Cursor keys. New names on purpose: the old lastPull_* values were
+  // CLIENT-clock milliseconds and must never be compared with server
+  // Timestamp values. They are deleted by the one-time migration below.
+  static const _repullDoneKey = 'sync_full_repull_v2_done';
+  static const _catCursorKey = 'lastSync_categories';
+  static const _subCursorKey = 'lastSync_subcategories';
+  static const _prodCursorKey = 'lastSync_products';
+  static const _orderCursorKey = 'lastSync_orders';
+
+  /// All cursor / migration keys, so a vendor switch can reset them.
+  static const cursorKeys = [
+    _repullDoneKey,
+    _catCursorKey,
+    _subCursorKey,
+    _prodCursorKey,
+    _orderCursorKey,
+  ];
+
   String? get vendorId => _vendorId;
 
   void attach(String uid) {
@@ -145,6 +163,17 @@ class SyncService extends ChangeNotifier {
   int _remoteUpdatedAt(Map<String, dynamic>? d) {
     final v = d?['updatedAt'];
     return v is num ? v.toInt() : 0;
+  }
+
+  /// Server-assigned sync cursor in milliseconds. Old documents written
+  /// before syncedAt existed return 0 and are covered by the one-time
+  /// full re-pull.
+  int _syncedAtMs(Map<String, dynamic>? d) {
+    final v = d?['syncedAt'];
+    if (v is Timestamp) return v.millisecondsSinceEpoch;
+    if (v is DateTime) return v.millisecondsSinceEpoch;
+    if (v is num) return v.toInt();
+    return 0;
   }
 
   // ------------------------------------------------------------------
@@ -233,7 +262,13 @@ class SyncService extends ChangeNotifier {
           if (remote.exists && _remoteUpdatedAt(remote.data()) > localUpdated) {
             return _WriteOutcome(remote: remote.data());
           }
-          tx.set(ref, toRemote(row));
+          // syncedAt is assigned by the SERVER, never by this phone's
+          // clock. That makes the pull cursor reliable even when a doc
+          // was created days ago offline and uploaded late.
+          tx.set(ref, {
+            ...toRemote(row),
+            'syncedAt': FieldValue.serverTimestamp(),
+          });
           return const _WriteOutcome();
         });
         if (outcome.remote != null) {
@@ -332,7 +367,8 @@ class SyncService extends ChangeNotifier {
             ? 'packed'
             : o.status;
         final orderData = Map<String, dynamic>.from(o.toRemoteMap())
-          ..['status'] = status;
+          ..['status'] = status
+          ..['syncedAt'] = FieldValue.serverTimestamp();
 
         // Items are written in small chunks (and always BEFORE the order
         // doc) so a single request can never approach Firestore's 10 MiB
@@ -414,10 +450,13 @@ class SyncService extends ChangeNotifier {
     final used = <String>{};
     final ops = <_ItemOp>[];
     for (final item in o.items) {
-      final data = item.toRemoteMap();
-      final id = idByKey[_itemKey(data)] ?? _freeDocId(used);
+      final plain = item.toRemoteMap();
+      final bytes = _opBytes(plain); // size BEFORE adding the sentinel
+      final data = Map<String, dynamic>.from(plain)
+        ..['syncedAt'] = FieldValue.serverTimestamp();
+      final id = idByKey[_itemKey(plain)] ?? _freeDocId(used);
       used.add(id);
-      ops.add(_ItemOp(itemsRef.doc(id), data, _opBytes(data)));
+      ops.add(_ItemOp(itemsRef.doc(id), data, bytes));
     }
     for (final d in remoteDocs) {
       if (!used.contains(d.id)) {
@@ -495,56 +534,97 @@ class SyncService extends ChangeNotifier {
     final base = 'vendors/$uid';
     final fs = FirebaseFirestore.instance;
 
-    await _pullCollection(
-      'category',
-      fs.collection('$base/categories'),
-      'lastPull_categories',
-      (id, d) => LocalDb.I.upsertCategoryRemote(_categoryDocToLocal(id, d)),
-      prefs,
-    );
-    await _pullCollection(
-      'subcategory',
-      fs.collection('$base/subcategories'),
-      'lastPull_subcategories',
-      (id, d) => LocalDb.I.upsertSubcategoryRemote(_subcategoryDocToLocal(id, d)),
-      prefs,
-    );
-    await _pullCollection(
-      'product',
-      fs.collection('$base/products'),
-      'lastPull_products',
-      (id, d) => LocalDb.I.upsertProductRemote(_productDocToLocal(id, d)),
-      prefs,
-    );
+    // One-time migration for installs that used the old CLIENT-clock
+    // cursors: read every doc ONCE (including legacy docs that have no
+    // syncedAt at all), store the new SERVER-time cursors, flip the flag.
+    final fullRepull = !(prefs.getBool(_repullDoneKey) ?? false);
+    if (fullRepull) {
+      for (final k in [
+        'lastPull_categories',
+        'lastPull_subcategories',
+        'lastPull_products',
+        'lastPull_orders',
+        ...cursorKeys,
+      ]) {
+        await prefs.remove(k);
+      }
+    }
 
-    // Orders (with their item snapshots incl. photos). Orders older than
-    // 1 month are not pulled anymore - history is retained for a month.
+    final results = <bool>[
+      await _pullCollection(
+        'category',
+        fs.collection('$base/categories'),
+        _catCursorKey,
+        (id, d) => LocalDb.I.upsertCategoryRemote(_categoryDocToLocal(id, d)),
+        prefs,
+        fullRepull,
+      ),
+      await _pullCollection(
+        'subcategory',
+        fs.collection('$base/subcategories'),
+        _subCursorKey,
+        (id, d) =>
+            LocalDb.I.upsertSubcategoryRemote(_subcategoryDocToLocal(id, d)),
+        prefs,
+        fullRepull,
+      ),
+      await _pullCollection(
+        'product',
+        fs.collection('$base/products'),
+        _prodCursorKey,
+        (id, d) => LocalDb.I.upsertProductRemote(_productDocToLocal(id, d)),
+        prefs,
+        fullRepull,
+      ),
+      await _pullOrders(fs.collection('$base/orders'), prefs, fullRepull),
+    ];
+
+    // Only finish the migration if EVERY collection was read cleanly.
+    // Otherwise the next run repeats the full re-pull instead of moving
+    // to a cursor that might skip a failed/incomplete order.
+    if (fullRepull && results.every((ok) => ok)) {
+      await prefs.setBool(_repullDoneKey, true);
+    }
+  }
+
+  /// Orders (with their item snapshots incl. photos). Orders older than
+  /// 1 month are not pulled anymore - history is retained for a month.
+  Future<bool> _pullOrders(
+    CollectionReference<Map<String, dynamic>> col,
+    SharedPreferences prefs,
+    bool fullRepull,
+  ) async {
     try {
-      final last = prefs.getInt('lastPull_orders') ?? 0;
-      final historyCutoff = DateTime.now().millisecondsSinceEpoch - 31 * 24 * 3600 * 1000;
-      final snap = await fs
-          .collection('$base/orders')
-          .where('updatedAt', isGreaterThan: last)
-          .get(const GetOptions(source: Source.server));
-      var maxUpd = last;
+      final last = prefs.getInt(_orderCursorKey) ?? 0;
+      final Query<Map<String, dynamic>> query = fullRepull
+          ? col
+          : col.where(
+              'syncedAt',
+              isGreaterThan: Timestamp.fromMillisecondsSinceEpoch(last),
+            );
+      final snap = await query.get(const GetOptions(source: Source.server));
+      final historyCutoff =
+          DateTime.now().millisecondsSinceEpoch - 31 * 24 * 3600 * 1000;
+      var maxSynced = last;
       var hadFailure = false;
       var incomplete = false;
       for (final d in snap.docs) {
         final data = d.data();
-        final upd = ((data['updatedAt'] as num?) ?? 0).toInt();
         final created = ((data['createdAt'] as num?) ?? 0).toInt();
+        final synced = _syncedAtMs(data);
         if (created < historyCutoff) {
-          if (upd > maxUpd) maxUpd = upd;
+          if (synced > maxSynced) maxSynced = synced;
           continue; // intentionally expired from history
         }
         try {
-          final itemsSnap =
-              await d.reference.collection('items').get(const GetOptions(source: Source.server));
+          final itemsSnap = await d.reference
+              .collection('items')
+              .get(const GetOptions(source: Source.server));
           final want = ((data['itemsCount'] as num?) ?? 0).toInt();
           if (itemsSnap.docs.length < want) {
-            // An order whose item chunks are still being written (or were
-            // cut short by a crash) is NOT a valid order yet - ignore it
-            // and keep the cursor behind it so the next run retries.
+            // Item chunks are still being written (or a crash cut them
+            // short): this is NOT a valid order yet. Keep the cursor
+            // BEHIND it so the next pull retries - never advance past it.
             incomplete = true;
             continue;
           }
@@ -552,52 +632,60 @@ class SyncService extends ChangeNotifier {
               .map((it) => _orderItemDocToLocal(it.data()))
               .toList();
           await LocalDb.I.upsertOrderRemote(_orderDocToLocal(d.id, data), items);
-          if (upd > maxUpd) maxUpd = upd;
+          if (synced > maxSynced) maxSynced = synced;
         } catch (e, s) {
           hadFailure = true;
           await _report('order', d.id, e, s);
         }
       }
-      // Never advance past an incomplete or failed order - it must be
-      // seen again on the next pull.
-      if (!hadFailure && !incomplete && maxUpd > last) {
-        await prefs.setInt('lastPull_orders', maxUpd);
+      // A failed/incomplete order must be seen again on the next pull.
+      if (!hadFailure && !incomplete && maxSynced > last) {
+        await prefs.setInt(_orderCursorKey, maxSynced);
       }
+      return !hadFailure && !incomplete;
     } catch (e, s) {
       await _reportStage('pull orders', e, s);
+      return false;
     }
   }
 
-  Future<void> _pullCollection(
+  Future<bool> _pullCollection(
     String entity,
     Query<Map<String, dynamic>> col,
     String prefKey,
     Future<void> Function(String id, Map<String, dynamic> data) apply,
     SharedPreferences prefs,
+    bool fullRepull,
   ) async {
     try {
       final last = prefs.getInt(prefKey) ?? 0;
-      final snap = await col
-          .where('updatedAt', isGreaterThan: last)
-          .get(const GetOptions(source: Source.server));
-      var maxUpd = last;
+      final Query<Map<String, dynamic>> query = fullRepull
+          ? col
+          : col.where(
+              'syncedAt',
+              isGreaterThan: Timestamp.fromMillisecondsSinceEpoch(last),
+            );
+      final snap = await query.get(const GetOptions(source: Source.server));
+      var maxSynced = last;
       var hadFailure = false;
       for (final d in snap.docs) {
         final data = d.data();
-        final upd = ((data['updatedAt'] as num?) ?? 0).toInt();
+        final synced = _syncedAtMs(data);
         try {
           await apply(d.id, data);
-          if (upd > maxUpd) maxUpd = upd;
+          if (synced > maxSynced) maxSynced = synced;
         } catch (e, s) {
           hadFailure = true;
           await _report(entity, d.id, e, s);
         }
       }
-      if (!hadFailure && maxUpd > last) {
-        await prefs.setInt(prefKey, maxUpd);
+      if (!hadFailure && maxSynced > last) {
+        await prefs.setInt(prefKey, maxSynced);
       }
+      return !hadFailure;
     } catch (e, s) {
       await _reportStage('pull $entity', e, s);
+      return false;
     }
   }
 

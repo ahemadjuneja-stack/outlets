@@ -35,3 +35,8 @@ credentials are needed — `initializeTestEnvironment` injects the rules from
 5. Verbatim `toRemoteMap()` shapes for category, subcategory, product, order
    and order item are accepted.
 6. Representative out-of-range field values are rejected.
+7. `syncedAt` accepts `serverTimestamp()` and rejects a client-forged
+   `Timestamp`; legacy docs without the field are still valid.
+8. Cross-device scenario: device B syncs a newer order first, then the
+   offline device A uploads an order with an OLDER client `updatedAt` but
+   a fresh server `syncedAt` - B's `syncedAt` pull must receive A's order.
