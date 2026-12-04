@@ -11,7 +11,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../app_theme.dart';
 import '../widgets/common.dart';
 import 'crash_reporter.dart';
+import 'local_db.dart';
 import 'remote_config_service.dart';
+import 'sync_service.dart';
 
 class AppUpdate {
   final int versionCode;
@@ -48,9 +50,9 @@ class AppUpdate {
 /// Checks happen automatically: on app open (even before login), after
 /// login, every ~12 minutes while the app is open, and every time the
 /// app comes back from the background. The APK is pre-downloaded
-/// quietly in the background, and the update prompt is a BLOCKING
-/// full-screen gate with a single "Update" button - a newer version
-/// must be installed before the app is used again.
+/// quietly in the background. The prompt is skippable with "Later"
+/// unless the admin forced the update, and it never opens while a cart
+/// has items in it (a vendor mid-order is never interrupted).
 class UpdateService {
   /// PUBLIC source repo - releases are readable without any token. The
   /// old mirror repo (`outlet-updates`) was deleted, which silently
@@ -65,6 +67,10 @@ class UpdateService {
   /// ETag cache: 304 responses cost nothing against GitHub's rate limit,
   // so the frequent automatic checks are essentially free.
   static const String _kEtag = 'ota_github_etag_v2';
+
+  /// Version the vendor chose to skip with "Later". It is remembered so
+  /// an automatic resume does not immediately show the same prompt again.
+  static const String laterVersionKey = 'ota_later_version';
 
   static String _apkPath(String docsPath, AppUpdate u) =>
       '$docsPath/updates/outlet-${u.versionCode}.apk';
@@ -240,8 +246,8 @@ class UpdateService {
 }
 
 /// Automatic (background) check: looks for a newer build, silently
-/// pre-downloads the APK, then shows the BLOCKING update gate - a
-/// full screen with a single Update button that cannot be skipped.
+/// pre-downloads the APK, then shows the update prompt - skippable with
+/// "Later" unless forceUpdate is set, and never while a cart has items.
 /// Called on app open, after login, periodically and on app resume -
 /// safe to call repeatedly, it never stacks gates.
 Future<void> backgroundUpdateCheck(BuildContext context,
@@ -252,8 +258,28 @@ Future<void> backgroundUpdateCheck(BuildContext context,
     final update = await CrashReporter.guard('ota',
         () async => await UpdateService.hasNewer(forceRefresh: forceRefresh));
     if (update == null) return;
+
+    // "Later" means later - do not show the same prompt again on every
+    // resume. A newer version gets a fresh prompt; forced ones ignore it.
+    if (!update.forceUpdate) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if ((prefs.getInt(UpdateService.laterVersionKey) ?? 0) ==
+            update.versionCode) {
+          return;
+        }
+      } catch (_) {}
+    }
+
     await UpdateService.preDownload(update); // silent, ignore failures
     if (!context.mounted) return;
+
+    // Never interrupt an open cart - a vendor placing an order must not
+    // be pushed into the Android installer mid-checkout.
+    try {
+      if ((await LocalDb.I.cartItems()).isNotEmpty) return;
+    } catch (_) {}
+
     _openGate(context, update);
   } finally {
     UpdateService._busy = false;
@@ -275,10 +301,9 @@ void _openGate(BuildContext context, AppUpdate update) {
 Future<void> checkForUpdateAndPrompt(BuildContext context) =>
     backgroundUpdateCheck(context, forceRefresh: true);
 
-/// Full-screen, non-dismissible update gate. The ONLY way forward is
-/// installing the new version: one big "Update" button. The APK is
-/// already pre-downloaded in the background, so the tap usually goes
-/// straight to the Android installer.
+/// Full-screen update prompt. "Later" is available unless the admin set
+/// forceUpdate; the APK is pre-downloaded in the background so the
+/// Update tap usually goes straight to the Android installer.
 class UpdateGateScreen extends StatefulWidget {
   final AppUpdate update;
   const UpdateGateScreen({super.key, required this.update});
@@ -337,7 +362,7 @@ class _UpdateGateScreenState extends State<UpdateGateScreen> {
       final result = await OpenFilex.open(savePath);
       if (result.type != ResultType.done && mounted) {
         setState(() => _error =
-            "Android refused to open the installer. Tap Update again - or if it still fails, uninstall OUTLET once and install this update (login and data stay safe in the cloud).");
+            "Android refused to open the installer. Tap Update again - or if it still fails, uninstall OUTLET once and install this update. Check the sync count below first: unsynced items live only on this phone.");
       } else if (mounted) {
         // Installer opened - the user is now in the Android installer
         // flow. Keep the gate up: if they cancel, they land right back
@@ -354,12 +379,25 @@ class _UpdateGateScreenState extends State<UpdateGateScreen> {
     }
   }
 
+  /// Remembers the skipped version so an automatic resume check does not
+  /// immediately re-open the same prompt. Forced updates never call this.
+  Future<void> _rememberLater() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+          UpdateService.laterVersionKey, widget.update.versionCode);
+    } catch (_) {}
+  }
+
   @override
   Widget build(BuildContext context) {
     final u = widget.update;
     return PopScope(
-      // The gate cannot be dismissed: a newer version must be installed.
-      canPop: false,
+      // Skippable unless the admin forced this update.
+      canPop: !u.forceUpdate,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _rememberLater();
+      },
       child: Scaffold(
         backgroundColor: AppColors.bg,
         body: SafeArea(
@@ -405,10 +443,21 @@ class _UpdateGateScreenState extends State<UpdateGateScreen> {
                       style: const TextStyle(fontSize: 14.5, height: 1.45, color: AppColors.textDim),
                     ),
                   const SizedBox(height: 14),
-                  const Text(
-                    'Your data, orders and photos stay safe - no uninstall needed.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: AppColors.textDim, fontSize: 13.5, height: 1.4),
+                  // Never promise that unsynced data is "safe in the
+                  // cloud" - show the real pending count instead.
+                  AnimatedBuilder(
+                    animation: SyncService.I,
+                    builder: (context, _) {
+                      final pending = SyncService.I.pendingCount;
+                      return Text(
+                        pending > 0
+                            ? '$pending item${pending == 1 ? '' : 's'} still waiting to sync. Unsynced data is only on this phone.'
+                            : 'All changes are synced.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            color: AppColors.textDim, fontSize: 13.5, height: 1.4),
+                      );
+                    },
                   ),
                   const SizedBox(height: 28),
                   FilledButton.icon(
@@ -433,6 +482,19 @@ class _UpdateGateScreenState extends State<UpdateGateScreen> {
                       style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                     ),
                   ),
+                  if (!u.forceUpdate) ...[
+                    const SizedBox(height: 12),
+                    TextButton(
+                      onPressed: _busy ? null : () async {
+                        await _rememberLater();
+                        if (mounted) Navigator.of(context).pop();
+                      },
+                      child: const Text(
+                        'Later',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
                   if (_busy) ...[
                     const SizedBox(height: 14),
                     LinearProgressIndicator(

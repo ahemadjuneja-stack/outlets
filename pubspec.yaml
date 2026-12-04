@@ -1,7 +1,10 @@
 name: outlet
 description: "OUTLET - offline-first catalog, order-taking and godown order-packing app for vendors."
 publish_to: "none"
-version: 1.0.26+30
+# Build 3000 (not 30): old --split-per-abi arm64 builds had versionCode
+# 2000+30 = 2030. A plain build now emits exactly this number, so it is
+# strictly higher and the in-app OTA gate finally appears for those users.
+version: 1.0.26+3000
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
