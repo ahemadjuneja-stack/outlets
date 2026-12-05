@@ -670,7 +670,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                             product: product,
                             label: _labelOf(it),
                             isOut: wholeOut ||
-                                (_labelOf(it).isNotEmpty && product!.variantStockOut(_labelOf(it))),
+                                (_labelOf(it).isNotEmpty && product.variantStockOut(_labelOf(it))),
                             alreadyWholeOut: wholeOut,
                             singleVariant: singleVariant,
                             compact: true,
@@ -751,13 +751,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   final catalog = context.read<CatalogProvider>();
                   if (singleVariant) {
                     // Single variant: toggle the whole product.
-                    await catalog.setStockOut(product!, !isOut);
+                    await catalog.setStockOut(product, !isOut);
                   } else {
                     // Multi-variant: toggle only this variant label.
-                    await catalog.setVariantStockOut(product!.id, label, !isOut);
+                    await catalog.setVariantStockOut(product.id, label, !isOut);
                   }
                   if (mounted) {
-                    final displayName = product!.name;
+                    final displayName = product.name;
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                       content: Text(isOut
                           ? (singleVariant
