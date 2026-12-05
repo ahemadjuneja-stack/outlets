@@ -427,6 +427,40 @@ class LocalDb {
     );
   }
 
+  /// Changes one line item's quantity and recalculates the order totals +
+  /// item count in ONE transaction. The order is marked dirty so every
+  /// device sees the corrected quantity.
+  Future<void> updateOrderItemQty(String orderId, int itemId, int qty) async {
+    if (qty < 1) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.update(
+        'order_items',
+        {'qty': qty},
+        where: 'id = ? AND order_id = ?',
+        whereArgs: [itemId, orderId],
+      );
+      final rows =
+          await txn.query('order_items', where: 'order_id = ?', whereArgs: [orderId]);
+      var total = 0.0;
+      for (final r in rows) {
+        total += ((r['rate'] as num? ?? 0).toDouble()) *
+            ((r['qty'] as int? ?? 1));
+      }
+      await txn.update(
+        'orders',
+        {
+          'items_count': rows.length,
+          'total': total,
+          'updated_at': nowMs(),
+          'dirty': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [orderId],
+      );
+    });
+  }
+
   /// Removes one item from an order (e.g. it is out of stock) and keeps
   /// the order totals + item count consistent. The order is marked dirty so
   /// the change syncs to every device of the vendor.

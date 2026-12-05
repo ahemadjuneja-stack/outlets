@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'app_theme.dart';
 import 'data/app_check_service.dart';
 import 'data/crash_reporter.dart';
+import 'data/pin_service.dart';
 import 'data/remote_config_service.dart';
 import 'data/update_service.dart';
 import 'screens/catalog/cart_screen.dart';
@@ -36,6 +37,8 @@ Future<void> main() async {
     // Load local settings (e.g. Show Price - OFF by default) before the UI
     // is built so no field flashes on screen.
     await SettingsProvider.I.load();
+    // PIN gate state (only a boolean + hash are read here).
+    await PinService.I.load();
     runApp(const OutletApp());
   }, reportZoneError);
 }
@@ -113,7 +116,7 @@ class _OutletAppState extends State<OutletApp> {
           // profile BEFORE entering the app. Google vendors skip this
           // gate too and go straight into the workspace.
           if (auth.needsProfileSetup) {
-            return const RegisterScreen(mode: RegisterMode.googleSetup);
+            return const RegisterScreen();
           }
           return SubscriptionGate(child: const HomeShell());
         },

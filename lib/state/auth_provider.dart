@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/account_deletion.dart';
 import '../data/device_session.dart';
 import '../data/local_db.dart';
+import '../data/pin_service.dart';
 import '../data/sync_service.dart';
 
 /// Vendor profile collected at registration. [name] is the OUTLET /
@@ -31,9 +33,10 @@ class VendorProfile {
       };
 }
 
-/// Real Firebase email/password auth. There is no demo mode - the app only
+/// Real Firebase Google Sign-In. There is no demo mode - the app only
 /// works with a real vendor account. The session is cached so the app keeps
 /// opening offline; syncing resumes automatically when internet returns.
+/// Email/password registration has been removed from the app (Google only).
 class AuthProvider extends ChangeNotifier {
   AuthProvider() {
     // Admin removed this phone: DeviceSession sees the doc disappear and
@@ -94,12 +97,11 @@ class AuthProvider extends ChangeNotifier {
       !_googleSignIn && _user != null && !_offlineSession && !_user!.emailVerified;
 
   /// True while a signed-in ONLINE user has no saved business profile
-  /// yet (pre-profile email/password vendor). The root gate then shows the
-  /// New User Registration screen. Google vendors skip this gate too and
-  /// go straight into the workspace. Offline sessions are never blocked.
+  /// yet. The root gate shows the outlet-detail screen (with a Skip
+  /// option). Offline sessions are never blocked.
   bool _needsProfileSetup = false;
   bool get needsProfileSetup =>
-      !_googleSignIn && _user != null && !_offlineSession && _needsProfileSetup;
+      _user != null && !_offlineSession && _needsProfileSetup;
 
   Future<void> restore() async {
     try {
@@ -179,103 +181,13 @@ class AuthProvider extends ChangeNotifier {
     await prefs.setBool(_googleSignInPref, value);
   }
 
-  Future<String?> signIn(String email, String password) async {
-    final auth = _auth;
-    if (auth == null) return _configError();
-    busy = true;
-    notifyListeners();
-    try {
-      final cred = await auth.signInWithEmailAndPassword(
-        email: email.trim(),
-        password: password,
-      );
-      _user = cred.user;
-      _offlineSession = false;
-      // Unverified sign-ins are accepted at Firebase level, but the root
-      // Verify Email gate keeps them OUT of the app until they verify.
-      try {
-        await _user!.reload();
-        _user = _auth?.currentUser ?? _user;
-      } catch (_) {}
-      await _ensureVendorOwnsDevice(_user!.uid);
-      await _cacheUid(_user?.uid, _user?.email);
-      await _setGoogleSignIn(false);
-      // Stamp the login email on the account doc so the admin console
-      // can list every vendor by email.
-      await _stampProfile(_user!.uid, email.trim().toLowerCase(), null);
-      // Pre-profile vendors (registered before profile collection) are
-      // routed to the setup screen after signing in.
-      await _refreshProfileSetupFlag();
-      return null;
-    } on FirebaseAuthException catch (e) {
-      return _authMessage(e);
-    } catch (_) {
-      return 'Could not reach Firebase. Check your internet connection.';
-    } finally {
-      busy = false;
-      notifyListeners();
-    }
-  }
-
-  /// Registration with a real profile (name / city / phone / email).
-  /// The account is created but NOT let into the app yet: Firebase sends
-  /// a verification email and the Verify Email gate stays up until the
-  /// vendor taps the link in it. Fake emails never receive that link,
-  /// so they can never get past the gate.
-  Future<String?> register(
-      VendorProfile profile, String email, String password) async {
-    final auth = _auth;
-    if (auth == null) return _configError();
-    busy = true;
-    notifyListeners();
-    try {
-      final cred = await auth.createUserWithEmailAndPassword(
-        email: email.trim(),
-        password: password,
-      );
-      _user = cred.user;
-      _offlineSession = false;
-      await _ensureVendorOwnsDevice(_user!.uid);
-      await _cacheUid(_user?.uid, _user?.email);
-      await _setGoogleSignIn(false);
-      try {
-        await _user!.updateDisplayName(profile.name);
-      } catch (_) {}
-      // The verification email - this is the "OTP" the vendor receives.
-      try {
-        await _user!.sendEmailVerification();
-      } catch (_) {}
-      await _ensureAccountDoc(_user!.uid);
-      final ok = await _stampProfile(
-          _user!.uid, email.trim().toLowerCase(), profile);
-      // If the profile could NOT be saved (no internet / rules), the
-      // vendor is sent through the setup screen after verifying, so the
-      // profile is never silently lost.
-      _needsProfileSetup = !ok;
-      return null;
-    } on FirebaseAuthException catch (e) {
-      // Signup failed: make sure no half-session lingers in the cache.
-      try {
-        await auth.signOut();
-      } catch (_) {}
-      _user = null;
-      await _cacheUid(null);
-      return _authMessage(e);
-    } catch (_) {
-      return 'Could not reach Firebase. Check your internet connection.';
-    } finally {
-      busy = false;
-      notifyListeners();
-    }
-  }
-
   /// Google Sign-In accounts differ per build: until the Firebase
   /// console has the release SHA-1 + a re-downloaded
   /// google-services.json baked into the app, every Google attempt
   /// fails (ApiException / empty idToken). One clear, non-technical
-  /// message covers that - the email+password path always works.
+  /// message covers that.
   static const String _googleSetupMsg =
-      'Google Sign-In is not ready on this build yet. Please use email and password.';
+      'Google Sign-In is not ready on this build yet. Please update the app or contact support.';
 
   /// Re-sends the verification email from the Verify Email screen.
   Future<String?> resendVerification() async {
@@ -367,7 +279,7 @@ class AuthProvider extends ChangeNotifier {
       if (code.contains('network') || code.contains('timeout')) {
         return 'No internet connection. Connect and try again.';
       }
-      return 'Google Sign-In failed. Please try again, or use email and password.';
+      return 'Google Sign-In failed. Please try again.';
     } catch (e) {
       final s = e.toString();
       if (s.contains('ApiException') || s.contains('DEVELOPER_ERROR') ||
@@ -378,16 +290,14 @@ class AuthProvider extends ChangeNotifier {
       if (s.contains('network') || s.contains('timeout')) {
         return 'No internet connection. Connect and try again.';
       }
-      return 'Google Sign-In failed. Please try email and password.';
+      return 'Google Sign-In failed. Please try again.';
     } finally {
       busy = false;
       notifyListeners();
     }
   }
 
-  /// Retained for older flows that still show the business-profile setup
-  /// screen. Google sign-ins now go straight into the app, so this is
-  /// normally unused.
+  /// Saves the outlet details collected after the first Google sign-in.
   Future<String?> completeGoogleRegistration(VendorProfile profile) async {
     final user = _user;
     if (user == null) return 'Not signed in.';
@@ -400,6 +310,10 @@ class AuthProvider extends ChangeNotifier {
         return 'Could not save your profile. Check your internet connection and try again.';
       }
       _needsProfileSetup = false;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_profileSkipKey(user.uid));
+      } catch (_) {}
       return null;
     } catch (_) {
       return 'Could not save your profile. Check your internet connection and try again.';
@@ -409,20 +323,43 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Re-reads vendors/{uid}/account/main and lifts the setup flag while
-  /// the saved profile is incomplete. Unreadable (offline / new doc)
-  /// never blocks the vendor.
+  /// "Skip for now" on the outlet-detail screen. Remembered per vendor so
+  /// the app does not ask again on every launch; the details can still be
+  /// filled later.
+  Future<void> skipProfileSetup() async {
+    final uid = this.uid;
+    if (uid != null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_profileSkipKey(uid), true);
+      } catch (_) {}
+    }
+    _needsProfileSetup = false;
+    notifyListeners();
+  }
+
+  static String _profileSkipKey(String uid) => 'profile_setup_skipped_$uid';
+
+  /// Re-reads vendors/{uid}/account/main and shows the outlet-detail
+  /// screen while the saved profile is incomplete. A vendor who tapped
+  /// "Skip" is not asked again. Unreadable (offline / new doc) never
+  /// blocks the vendor.
   Future<void> _refreshProfileSetupFlag() async {
     final user = _user;
-    if (user == null || _googleSignIn) {
+    if (user == null) {
       _needsProfileSetup = false;
       return;
     }
     try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(_profileSkipKey(user.uid)) == true) {
+        _needsProfileSetup = false;
+        return;
+      }
       final snap = await FirebaseFirestore.instance
           .doc('vendors/${user.uid}/account/main')
           .get(const GetOptions(source: Source.server));
-      _needsProfileSetup = snap.exists && !_profileComplete(snap.data());
+      _needsProfileSetup = !_profileComplete(snap.data());
     } catch (_) {
       // Offline / rules hiccup: do not lock the vendor out of the app.
       _needsProfileSetup = false;
@@ -432,21 +369,86 @@ class AuthProvider extends ChangeNotifier {
   static bool _profileComplete(Map<String, dynamic>? d) {
     if (d == null) return false;
     bool filled(String key) => ((d[key] as String?) ?? '').trim().isNotEmpty;
-    // 'name' = outlet/business name. Pre-profile vendors (no fields)
-    // and brand-new Google users return false.
+    // 'name' = outlet/business name. Brand-new Google users return false.
     return filled('name') && filled('city') && filled('phone');
   }
 
-  Future<String?> sendReset(String email) async {
-    final auth = _auth;
-    if (auth == null) return _configError();
+  /// Deletes the vendor's account and ALL data (Play Store requirement).
+  ///
+  /// Firebase requires a recent login for account deletion, so this
+  /// re-verifies the SAME Google account first (the account picker may
+  /// appear). It then deletes the cloud subtree, wipes the local database
+  /// and photos, clears preferences/PIN and deletes the Firebase user.
+  /// Returns null on success, or a clean message on failure.
+  Future<String?> deleteAccount() async {
+    final user = _user;
+    if (user == null) return 'Not signed in.';
+    busy = true;
+    notifyListeners();
     try {
-      await auth.sendPasswordResetEmail(email: email.trim());
+      final gsi = GoogleSignIn.instance;
+      if (!_gsiInitialized) {
+        await gsi.initialize();
+        _gsiInitialized = true;
+      }
+      final GoogleSignInAccount account;
+      try {
+        account = await gsi.authenticate();
+      } on GoogleSignInException catch (e) {
+        if (e.code.name.toLowerCase().contains('cancel')) {
+          return 'Account delete cancel ho gaya.';
+        }
+        rethrow;
+      }
+      final idToken = account.authentication.idToken;
+      if (idToken == null || idToken.isEmpty) return _googleSetupMsg;
+
+      // Re-authenticate so Firebase accepts delete() (requires-recent-login).
+      await user.reauthenticateWithCredential(
+        GoogleAuthProvider.credential(idToken: idToken),
+      );
+
+      // Cloud first: if this fails, the account is still intact and the
+      // vendor can retry instead of losing the login while data remains.
+      await AccountDeletionService.deleteCloudData(user.uid);
+
+      // Local data: database, photos, sync state, PIN and preferences.
+      try {
+        await LocalDb.I.wipeAll();
+      } catch (_) {}
+      SyncService.I.detach();
+      try {
+        await PinService.I.clearPin();
+      } catch (_) {}
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.clear();
+      } catch (_) {}
+      await user.delete();
+
+      _user = null;
+      _offlineSession = false;
+      _needsProfileSetup = false;
+      _cachedUid = null;
+      _cachedEmail = null;
+      _googleSignIn = false;
+      try {
+        await _auth?.signOut();
+      } catch (_) {}
       return null;
     } on FirebaseAuthException catch (e) {
-      return _authMessage(e);
+      if (e.code == 'requires-recent-login') {
+        return 'Security ke liye dobara Google se sign in karo, phir delete try karo.';
+      }
+      if (e.code == 'network-request-failed') {
+        return 'No internet connection. Connect and try again.';
+      }
+      return 'Account delete nahi hua. Internet check karke dobara try karo.';
     } catch (_) {
-      return 'Could not reach Firebase. Check your internet connection.';
+      return 'Account delete nahi hua. Internet check karke dobara try karo.';
+    } finally {
+      busy = false;
+      notifyListeners();
     }
   }
 
@@ -467,9 +469,9 @@ class AuthProvider extends ChangeNotifier {
   }
 
   /// Creates vendors/{uid}/account/main with subscription fields the first
-  /// time a vendor registers. Defaults to an active 30-day trial, a strict
-  /// maximum of 2 phones per email - ready for future Razorpay
-  /// subscription management.
+  /// time a vendor registers. Defaults to an active 30-day trial and a
+  /// strict maximum of 2 phones per email. Renewals are handled outside
+  /// the app (no payment SDK in the app).
   Future<void> _ensureAccountDoc(String uid) async {
     try {
       final ref = FirebaseFirestore.instance.doc('vendors/$uid/account/main');

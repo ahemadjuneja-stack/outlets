@@ -607,26 +607,34 @@ class CartButton extends StatelessWidget {
   }
 }
 
-/// Rounded status chip (PENDING = gold, DONE = green).
+/// Rounded status chip (PENDING = gold, DONE = green, CANCELLED = red).
 class StatusChip extends StatelessWidget {
-  final bool packed;
-  const StatusChip({super.key, required this.packed});
+  final String status;
+  const StatusChip({super.key, required this.status});
 
   @override
   Widget build(BuildContext context) {
+    final packed = status == 'packed';
+    final cancelled = status == 'cancelled';
+    final color = cancelled
+        ? AppColors.danger
+        : packed
+            ? AppColors.ok
+            : AppColors.accent;
+    final label = cancelled ? 'CANCELLED' : (packed ? 'DONE' : 'PENDING');
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: packed ? AppColors.ok : AppColors.accent,
+        color: color,
         borderRadius: BorderRadius.circular(10),
       ),
       child: Text(
-        packed ? 'DONE' : 'PENDING',
+        label,
         style: TextStyle(
           fontSize: 13,
           fontWeight: FontWeight.w800,
           letterSpacing: 0.6,
-          color: packed ? Colors.black : AppColors.onAccent,
+          color: cancelled ? Colors.black : (packed ? Colors.black : AppColors.onAccent),
         ),
       ),
     );

@@ -236,6 +236,39 @@ test('3d. owner still CANNOT delete the order document itself', async () => {
   await assertSucceeds(admin().firestore().doc(own('orders/o1')).delete());
 });
 
+test('3e. owner CAN hard-delete orders after requesting account deletion', async () => {
+  await assertSucceeds(owner().firestore().doc(own('orders/o1')).set(orderDoc()));
+  // Without the flag: still blocked.
+  await assertFails(owner().firestore().doc(own('orders/o1')).delete());
+  // Stamp the explicit deletion flag, then the owner may delete.
+  await assertSucceeds(
+    owner()
+      .firestore()
+      .doc(own('account/main'))
+      .set({ deletionRequestedAt: Date.now() }, { merge: true }),
+  );
+  await assertSucceeds(owner().firestore().doc(own('orders/o1')).delete());
+  // Another vendor still cannot delete this vendor's data.
+  await assertSucceeds(owner().firestore().doc(own('orders/o2')).set(orderDoc()));
+  await assertFails(otherVendor().firestore().doc(own('orders/o2')).delete());
+});
+
+test('3f. account deletion unlocks catalog hard-deletes for the owner', async () => {
+  await assertSucceeds(
+    owner().firestore().doc(own('categories/c1')).set(categoryDoc()),
+  );
+  await assertFails(owner().firestore().doc(own('categories/c1')).delete());
+  await assertSucceeds(
+    owner()
+      .firestore()
+      .doc(own('account/main'))
+      .set({ deletionRequestedAt: Date.now() }, { merge: true }),
+  );
+  await assertSucceeds(owner().firestore().doc(own('categories/c1')).delete());
+  // The owner can delete the account doc last.
+  await assertSucceeds(owner().firestore().doc(own('account/main')).delete());
+});
+
 test('4a. cross-vendor reads are denied', async () => {
   await assertSucceeds(
     owner().firestore().doc(own('categories/c1')).set(categoryDoc()),

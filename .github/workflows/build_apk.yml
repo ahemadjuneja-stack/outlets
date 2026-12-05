@@ -20,6 +20,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Dependency advisory audit (OSV)
+        # Queries every package in the committed pubspec.lock. Fails the
+        # release build if an advisory exists, so a vulnerable dependency
+        # cannot ship unnoticed.
+        run: python3 tool/audit_dependencies.py
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -29,7 +35,10 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          # PINNED: the build must be reproducible. Never use "stable" here
+          # (a new Flutter release mid-sprint used to change analyzer rules
+          # and Gradle/AGP behaviour without any code change).
+          flutter-version: '3.35.5'
           cache: true
 
       - name: Ensure Gradle wrapper jar
@@ -144,20 +153,25 @@ jobs:
           fi
           echo "Tag $TAG matches build $BUILD"
 
-      - name: Build small arm64 + universal APKs
+      - name: Build small arm64 + universal APKs (github flavor)
         # --split-per-abi is DELIBERATELY not used: it gives the arm64 APK
         # versionCode 2000+build while UpdateService compares installed
         # buildNumber with the tag's plain build number, so updates never
         # appeared. --target-platform android-arm64 keeps the SAME
         # versionCode as the universal build and still produces a small
         # (~20 MB) APK that survives slow networks.
+        #
+        # --flavor github: this is the SIDELOAD build. It keeps the
+        # REQUEST_INSTALL_PACKAGES permission and the in-app OTA updater.
+        # The Play Store build (store flavor) is built by build_store.yml
+        # and never self-updates.
         run: |
           B="${{ steps.ver.outputs.build }}"
           mkdir -p dist
-          flutter build apk --release --target-platform android-arm64
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/outlet-v${B}-arm64.apk"
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/outlet-v${B}-full.apk"
+          flutter build apk --release --flavor github --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-github-release.apk "dist/outlet-v${B}-arm64.apk"
+          flutter build apk --release --flavor github
+          cp build/app/outputs/flutter-apk/app-github-release.apk "dist/outlet-v${B}-full.apk"
           ls -la dist
 
       - name: Publish to GitHub Releases

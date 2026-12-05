@@ -72,10 +72,24 @@ service cloud.firestore {
     // Admin console writes bypass this (admin manages subscriptions).
     // One extra get() per write is well inside the 10-access rule budget.
     function canWriteVendorData(vendorId) {
+      let acc = get(/databases/$(database)/documents/vendors/$(vendorId)/account/main);
       return isOwner(vendorId)
           && request.auth.token.email_verified == true
-          && get(/databases/$(database)/documents/vendors/$(vendorId)/account/main).data.isActive == true
-          && get(/databases/$(database)/documents/vendors/$(vendorId)/account/main).data.expiryDate > request.time.toMillis();
+          && acc != null
+          && acc.data.isActive == true
+          && acc.data.expiryDate > request.time.toMillis();
+    }
+
+    // Explicit, user-initiated account deletion (Play Store requirement).
+    // The app stamps deletionRequestedAt on account/main first; ONLY then
+    // may the owner hard-delete catalog/order documents. Normal sync
+    // traffic (which never sets this flag) still cannot hard-delete
+    // history, so the previous invariant is preserved.
+    function accountDeletionRequested(vendorId) {
+      let acc = get(/databases/$(database)/documents/vendors/$(vendorId)/account/main);
+      return acc != null
+          && acc.data.get('deletionRequestedAt', 0) is int
+          && acc.data.get('deletionRequestedAt', 0) > 0;
     }
 
     // =================== vendor subtree ===================
@@ -93,8 +107,8 @@ service cloud.firestore {
       //   - UPDATE their own login email on that doc
       // Admins manage everything else (block / activate, +30 days,
       // phone limit). Online payment activation must come from a
-      // verified Razorpay webhook / Cloud Function (Admin SDK bypasses
-      // these rules).
+      // verified server-side payment webhook / Cloud Function (Admin SDK
+      // bypasses these rules).
       match /account/main {
         // Registration profile (outlet name / owner / city / phone) -
         // collected on the Register / setup screens, stamped alongside
@@ -142,7 +156,8 @@ service cloud.firestore {
         allow update: if isOwner(vendorId)
                       && changed().hasOnly(
                            ['email', 'updatedAt', 'lastPaymentId', 'lastPaymentAt',
-                            'name', 'ownerName', 'city', 'phone', 'syncedAt'])
+                            'name', 'ownerName', 'city', 'phone', 'syncedAt',
+                            'deletionRequestedAt'])
                       && profileOk(request.resource.data)
                       && syncedAtOk(request.resource.data)
                       && (request.resource.data.get('email', null) == null
@@ -157,7 +172,9 @@ service cloud.firestore {
                               && request.resource.data.get('lastPaymentAt', 0) <= maxTs()));
         // Admin console: block/activate, +30 days, phone limit.
         allow update: if isAdmin();
-        allow delete: if isAdmin();
+        // Owner may delete ONLY during an explicit account deletion.
+        allow delete: if isAdmin()
+                      || (isOwner(vendorId) && accountDeletionRequested(vendorId));
       }
 
       // ---------- device sessions (login slots + heartbeat) ----------
@@ -183,7 +200,19 @@ service cloud.firestore {
         allow delete: if isOwner(vendorId) || isAdmin();
       }
 
-      // ---------- categories (16:9 thumbnail) ----------
+      // ---------- admin-revoked phones ----------
+      // Admin "Remove phone" writes a marker AND deletes the device doc.
+      // The app checks this marker on launch, so a removed phone cannot
+      // silently re-create its slot by simply reopening the app. The
+      // owner may delete the marker after the forced sign-out, so the
+      // vendor can sign in again later from that same phone.
+      match /revokedDevices/{deviceId} {
+        allow read: if isOwner(vendorId) || isAdmin();
+        allow create, update: if isAdmin()
+                              && request.resource.data.keys().hasOnly(['revokedAt'])
+                              && request.resource.data.revokedAt is int;
+        allow delete: if isOwner(vendorId) || isAdmin();
+      }
       match /categories/{docId} {
         function categoryOk(d) {
           return d.keys().hasOnly(['name', 'photoBase64', 'sortIndex',
@@ -206,9 +235,11 @@ service cloud.firestore {
         allow read: if isOwner(vendorId) || isAdmin();
         allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                               && categoryOk(request.resource.data);
-        // Catalog deletes are SOFT (the 'deleted' flag) - never a hard
-        // document delete, so history is always recoverable.
-        allow delete: if isAdmin();
+        // Catalog deletes are SOFT (the 'deleted' flag) during normal use.
+        // A HARD delete is allowed only while the owner has explicitly
+        // requested account deletion (see accountDeletionRequested).
+        allow delete: if isAdmin()
+                      || (isOwner(vendorId) && accountDeletionRequested(vendorId));
       }
 
       // ---------- subcategories (1:1 thumbnail) ----------
@@ -235,7 +266,8 @@ service cloud.firestore {
         allow read: if isOwner(vendorId) || isAdmin();
         allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                               && subcategoryOk(request.resource.data);
-        allow delete: if isAdmin();
+        allow delete: if isAdmin()
+                      || (isOwner(vendorId) && accountDeletionRequested(vendorId));
       }
 
       // ---------- products ----------
@@ -270,7 +302,8 @@ service cloud.firestore {
         allow read: if isOwner(vendorId) || isAdmin();
         allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                               && productOk(request.resource.data);
-        allow delete: if isAdmin();
+        allow delete: if isAdmin()
+                      || (isOwner(vendorId) && accountDeletionRequested(vendorId));
       }
 
       // ---------- orders (+ line items) ----------
@@ -299,7 +332,7 @@ service cloud.firestore {
               && (d.get('note', null) == null
                   || (d.get('note', '') is string
                       && d.get('note', '').size() <= 500))
-              && d.get('status', null) in ['new', 'packed']
+              && d.get('status', null) in ['new', 'packed', 'cancelled']
               && d.get('total', null) is number
               && d.get('total', -1) >= 0
               && d.get('total', 0) <= 1000000000
@@ -316,7 +349,10 @@ service cloud.firestore {
         allow read: if isOwner(vendorId) || isAdmin();
         allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                               && orderOk(request.resource.data);
-        allow delete: if isAdmin();
+        // Owner hard-delete ONLY during explicit account deletion; normal
+        // order handling keeps the document and changes its status.
+        allow delete: if isAdmin()
+                      || (isOwner(vendorId) && accountDeletionRequested(vendorId));
 
         // Line items of each order.
         match /items/{itemId} {

@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- PLAY STORE FLAVOR.
+         Belt-and-braces: explicitly strip REQUEST_INSTALL_PACKAGES even if a
+         future dependency or a merged library manifest tries to add it. The
+         Play build must never be able to install APKs outside the store. -->
+    <uses-permission
+        android:name="android.permission.REQUEST_INSTALL_PACKAGES"
+        tools:node="remove" />
+</manifest>

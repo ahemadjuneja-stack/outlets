@@ -321,9 +321,17 @@ class _VendorCardState extends State<_VendorCard> {
     );
     if (ok != true) return;
     try {
-      await FirebaseFirestore.instance
-          .doc('vendors/${v.uid}/devices/$deviceId')
-          .delete();
+      // Marker first, then delete: a removed phone that reopens the app
+      // (or a heartbeat still in flight) must not recreate the slot.
+      final batch = FirebaseFirestore.instance.batch();
+      batch.set(
+        FirebaseFirestore.instance
+            .doc('vendors/${v.uid}/revokedDevices/$deviceId'),
+        {'revokedAt': DateTime.now().millisecondsSinceEpoch},
+      );
+      batch.delete(FirebaseFirestore.instance
+          .doc('vendors/${v.uid}/devices/$deviceId'));
+      await batch.commit();
       await _loadDevices();
     } catch (_) {
       _toast('Could not remove. Check your connection and try again.');
@@ -350,9 +358,16 @@ class _VendorCardState extends State<_VendorCard> {
       final snap = await FirebaseFirestore.instance
           .collection('vendors/${v.uid}/devices')
           .get(const GetOptions(source: Source.server));
+      final batch = FirebaseFirestore.instance.batch();
       for (final d in snap.docs) {
-        await d.reference.delete();
+        batch.set(
+          FirebaseFirestore.instance
+              .doc('vendors/${v.uid}/revokedDevices/${d.id}'),
+          {'revokedAt': DateTime.now().millisecondsSinceEpoch},
+        );
+        batch.delete(d.reference);
       }
+      await batch.commit();
       await _loadDevices();
     } catch (_) {
       _toast('Could not sign out. Check your connection and try again.');

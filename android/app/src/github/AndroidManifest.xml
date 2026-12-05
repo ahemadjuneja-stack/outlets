@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- GITHUB / SIDELOAD FLAVOR ONLY.
+         The in-app OTA updater downloads an APK from GitHub Releases and
+         hands it to the Android package installer, which requires this
+         permission. The Play Store flavor deliberately does NOT merge this
+         file (android/app/src/store has no such permission), because Play
+         policy forbids apps from installing APKs outside the store. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+</manifest>

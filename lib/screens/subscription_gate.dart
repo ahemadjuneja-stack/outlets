@@ -6,8 +6,6 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
-import '../data/razorpay_service.dart';
-import '../data/remote_config_service.dart';
 import '../state/auth_provider.dart';
 
 /// Checks vendors/{uid}/account/main. A missing doc is NOT a free pass:
@@ -233,30 +231,11 @@ class _BlockedView extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  reason ?? 'Please contact your distributor to renew. In-app Razorpay payment is coming soon.',
+                  reason ?? 'Subscription renew karne ke liye apne distributor se contact karo.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 15.5, color: AppColors.textDim, height: 1.5),
                 ),
                 const SizedBox(height: 30),
-                if (RazorpayService.isConfigured &&
-                    RemoteConfigService.I.razorpayEnabled) ...[
-                  FilledButton.icon(
-                    onPressed: () {
-                      final uid = auth.uid;
-                      if (uid == null) return;
-                      RazorpayService.openSubscription(
-                        uid: uid,
-                        onSuccess: onRetry,
-                        onError: (m) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
-                        },
-                      );
-                    },
-                    icon: const Icon(Icons.workspace_premium_outlined, size: 26),
-                    label: const Text('Renew Online (Razorpay)'),
-                  ),
-                  const SizedBox(height: 12),
-                ],
                 FilledButton(
                   onPressed: () => onRetry(),
                   child: const Text('Check Again'),

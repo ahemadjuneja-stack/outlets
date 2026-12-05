@@ -1,13 +1,26 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- In-app OTA update: permission to install downloaded APKs -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Gallery access for image_picker on older Android versions -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Gallery access is NOT requested: image_picker uses the Android
+         Photo Picker / Storage Access Framework, which needs no storage
+         permission on any supported Android version. -->
+    <!-- open_filex's library manifest declares broad media/storage access
+         so it can open arbitrary user files. OUTLET only opens its OWN
+         app-private files (the downloaded OTA APK) through a FileProvider,
+         so all four are stripped from the merged manifest. -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.READ_MEDIA_IMAGES"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.READ_MEDIA_VIDEO"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.READ_MEDIA_AUDIO"
+        tools:node="remove" />
 
     <application
         android:name="${applicationName}"

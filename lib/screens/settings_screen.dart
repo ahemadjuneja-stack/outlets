@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_theme.dart';
+import '../config/legal.dart';
+import '../data/pin_service.dart';
 import '../data/remote_config_service.dart';
 import '../state/auth_provider.dart';
 import '../state/settings_provider.dart';
+import '../widgets/pin_gate.dart';
 import 'admin_screen.dart';
 
 /// Settings screen, reachable from the small gear button on both the
@@ -25,7 +29,9 @@ class SettingsScreen extends StatelessWidget {
     final auth = context.watch<AuthProvider>();
     final isAdmin = AdminScreen.isAdminFor(rc, auth.email);
 
-    return Scaffold(
+    return PinGate(
+      title: 'Settings',
+      child: Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -132,6 +138,49 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
+          AnimatedBuilder(
+            animation: PinService.I,
+            builder: (context, _) {
+              final hasPin = PinService.I.hasPin;
+              return Container(
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppColors.border, width: 1.2),
+                ),
+                child: ListTile(
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+                  leading: Icon(
+                    hasPin ? Icons.lock_outline : Icons.lock_open_outlined,
+                    size: 28,
+                    color: AppColors.accent,
+                  ),
+                  title: Text(
+                    hasPin ? 'PIN badlo / hatao' : 'PIN set karo',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  ),
+                  subtitle: const Padding(
+                    padding: EdgeInsets.only(top: 6, right: 8),
+                    child: Text(
+                      'Settings, Godown aur Orders is 4-digit PIN se khulte hain. PIN hashed form me sirf is phone me rehta hai.',
+                      style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    final changed = await showChangePinDialog(context);
+                    if (changed && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('PIN update ho gaya')),
+                      );
+                    }
+                  },
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 14),
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 8),
             child: Text(
@@ -140,8 +189,196 @@ class SettingsScreen extends StatelessWidget {
               style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.5),
             ),
           ),
+          const SizedBox(height: 26),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8),
+            child: Text('Account aur data',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border, width: 1.2),
+            ),
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+              leading: const Icon(Icons.privacy_tip_outlined,
+                  size: 28, color: AppColors.accent),
+              title: const Text('Privacy Policy',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              subtitle: const Padding(
+                padding: EdgeInsets.only(top: 6, right: 8),
+                child: Text(
+                  'Kaunsa data store hota hai, kis liye, aur kaise delete hota hai.',
+                  style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                ),
+              ),
+              trailing: const Icon(Icons.open_in_new, size: 20),
+              onTap: () async {
+                final ok = await launchUrl(
+                  Uri.parse(LegalLinks.privacyPolicy),
+                  mode: LaunchMode.externalApplication,
+                );
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Browser nahi khul paya')),
+                  );
+                }
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.danger, width: 1.2),
+            ),
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+              leading: const Icon(Icons.delete_forever_outlined,
+                  size: 28, color: AppColors.danger),
+              title: const Text('Account delete karo',
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.danger)),
+              subtitle: const Padding(
+                padding: EdgeInsets.only(top: 6, right: 8),
+                child: Text(
+                  'Account, catalog, orders, photos aur login hamesha ke liye delete ho jayenge.',
+                  style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                ),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                final done = await showDialog<bool>(
+                  context: context,
+                  barrierDismissible: false,
+                  builder: (_) => const _DeleteAccountDialog(),
+                );
+                if (done == true && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Account delete ho gaya')),
+                  );
+                }
+              },
+            ),
+          ),
+          const SizedBox(height: 22),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              'OUTLET — privacy questions: ${LegalLinks.supportEmail}',
+              style: TextStyle(fontSize: 12.5, color: AppColors.textDim, height: 1.5),
+            ),
+          ),
         ],
       ),
+    ));
+  }
+}
+
+/// Two-step confirmation for account deletion. Typing DELETE prevents an
+/// accidental tap from destroying a vendor's whole catalog and history.
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final _confirm = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  Future<void> _delete() async {
+    if (_confirm.text.trim().toUpperCase() != 'DELETE') {
+      setState(() => _error = 'Confirm karne ke liye DELETE likho');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final err = await context.read<AuthProvider>().deleteAccount();
+    if (!mounted) return;
+    if (err == null) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() {
+        _busy = false;
+        _error = err;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Account delete karo?'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Yeh permanent hai:\n'
+              '• Catalog, orders aur photos delete honge\n'
+              '• Cloud ka data delete hoga\n'
+              '• Login account delete hoga\n\n'
+              'Baad me wapas nahi milega. Confirm karne ke liye DELETE likho.',
+              style: TextStyle(fontSize: 14.5, height: 1.5),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _confirm,
+              enabled: !_busy,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(
+                labelText: 'DELETE likho',
+                prefixIcon: Icon(Icons.delete_forever_outlined),
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(_error!,
+                  style: const TextStyle(color: AppColors.danger, fontSize: 13.5)),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context, false),
+          child: const Text('Nahi'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: AppColors.danger,
+            foregroundColor: Colors.black,
+          ),
+          onPressed: _busy ? null : _delete,
+          child: _busy
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Delete'),
+        ),
+      ],
     );
   }
 }

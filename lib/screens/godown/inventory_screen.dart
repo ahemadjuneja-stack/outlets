@@ -11,6 +11,7 @@ import '../../state/settings_provider.dart';
 import '../../widgets/common.dart';
 import 'add_product_screen.dart';
 import 'category_dialogs.dart';
+import 'edit_product_screen.dart';
 
 /// Inventory follows the same clean hierarchy as the catalog:
 ///   Categories -> Subcategories -> Products.
@@ -420,6 +421,24 @@ class _InventoryScreenState extends State<InventoryScreen> {
                   Text(money(p.rate), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.accent)),
                 ],
                 const SizedBox(height: 18),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.accent,
+                    foregroundColor: AppColors.onAccent,
+                    minimumSize: const Size.fromHeight(54),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => EditProductScreen(product: p)),
+                    );
+                  },
+                  icon: const Icon(Icons.edit_outlined, size: 26),
+                  label: const Text('Edit Product',
+                      style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
+                ),
+                const SizedBox(height: 12),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AppColors.text,
@@ -446,14 +465,19 @@ class _InventoryScreenState extends State<InventoryScreen> {
                     ),
                     onPressed: () async {
                       Navigator.pop(sheetContext);
-                      await catalog.setStockOut(p, !p.stockOut);
+                      // Capture the TARGET state before the write: the
+                      // provider mutates `p` in place, so reading
+                      // p.stockOut after the await showed the NEW value
+                      // and inverted the message.
+                      final willBeOut = !p.stockOut;
+                      await catalog.setStockOut(p, willBeOut);
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              p.stockOut
-                                  ? '${p.name} marked OUT OF STOCK - removed from the catalog'
-                                  : '${p.name} is back in the catalog',
+                              willBeOut
+                                  ? '${p.name} ab OUT OF STOCK hai - catalog se hat gaya'
+                                  : '${p.name} wapas catalog me aa gaya',
                             ),
                           ),
                         );
@@ -508,14 +532,17 @@ class _InventoryScreenState extends State<InventoryScreen> {
                             ),
                             onPressed: () async {
                               Navigator.pop(sheetContext);
-                              await catalog.setVariantStockOut(p.id, label, !p.variantStockOut(label));
+                              // Same inversion guard as the whole-product
+                              // toggle: capture the TARGET state first.
+                              final willBeOut = !p.variantStockOut(label);
+                              await catalog.setVariantStockOut(p.id, label, willBeOut);
                               if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: Text(
-                                      p.variantStockOut(label)
-                                          ? '"$label" is back IN STOCK - orderable in the catalog'
-                                          : '"$label" marked OUT OF STOCK - the photo stays in the catalog',
+                                      willBeOut
+                                          ? '"$label" ab OUT OF STOCK hai - photo catalog me rahegi'
+                                          : '"$label" wapas IN STOCK hai - order kar sakte ho',
                                     ),
                                   ),
                                 );

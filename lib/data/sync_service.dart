@@ -442,11 +442,18 @@ class SyncService extends ChangeNotifier {
         final ops =
             await _mergeOrderItems(o, itemsRef, remoteItemsSnap.docs);
 
-        // status is monotonic: once packed, never go back to 'new'.
-        final status = (o.status == 'packed' ||
-                (remoteData?['status'] as String?) == 'packed')
-            ? 'packed'
-            : o.status;
+        // Status is monotonic: once packed or cancelled it never goes
+        // back to 'new'. Cancelled wins so a cancel made on one phone is
+        // not undone by an older copy from another phone.
+        final remoteStatus = remoteData?['status'] as String?;
+        final String status;
+        if (o.status == 'cancelled' || remoteStatus == 'cancelled') {
+          status = 'cancelled';
+        } else if (o.status == 'packed' || remoteStatus == 'packed') {
+          status = 'packed';
+        } else {
+          status = o.status;
+        }
         final orderData = Map<String, dynamic>.from(o.toRemoteMap())
           ..['status'] = status
           ..['syncedAt'] = FieldValue.serverTimestamp();

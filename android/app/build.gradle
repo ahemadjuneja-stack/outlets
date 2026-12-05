@@ -39,6 +39,25 @@ android {
         versionName = flutter.versionName
     }
 
+    // Two distribution channels from one codebase:
+    //   github -> sideload / GitHub Releases build. The in-app OTA updater
+    //             and REQUEST_INSTALL_PACKAGES live ONLY in this flavor
+    //             (android/app/src/github/AndroidManifest.xml).
+    //   store  -> Play Store build. No install-packages permission, and
+    //             --dart-define=STORE_BUILD=true compiles the self-update
+    //             out of the Dart code.
+    // Both keep the SAME applicationId so existing vendors can update in
+    // place and Play accepts the listing.
+    flavorDimensions += "distribution"
+    productFlavors {
+        github {
+            dimension "distribution"
+        }
+        store {
+            dimension "distribution"
+        }
+    }
+
     // AGP 9 lint (lintVital) crashes on JDK 17 (List.removeLast is a
     // Java 21 API) - skip release lint, it adds no value for this app.
     lint {

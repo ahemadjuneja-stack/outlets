@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -101,7 +105,228 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   Future<void> _markDone() async {
     await context.read<OrdersProvider>().markPacked(widget.orderId);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order marked as done')));
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order done ho gaya')));
+  }
+
+  /// Changes one line item's quantity (big +/- dialog, then a sync-safe
+  /// transactional update).
+  Future<void> _editQty(OrderItem it) async {
+    final result = await showDialog<int>(
+      context: context,
+      builder: (_) => _QtyDialog(initial: it.qty, title: it.name),
+    );
+    if (result == null || result == it.qty || it.dbId == null) return;
+    await context.read<OrdersProvider>().updateItemQty(widget.orderId, it.dbId!, result);
+    await _loadItems();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Quantity update ho gayi')),
+      );
+    }
+  }
+
+  /// Cancels a pending order after a clear confirmation. Packed orders are
+  /// already done and cannot be cancelled from here.
+  Future<void> _cancelOrder(Order o) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Order cancel karo?'),
+        content: Text(
+          'Order ${o.id} cancel ho jayega. History me CANCELLED dikhega, '
+          'lekin packing list se hat jayega.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Nahi')),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.danger,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Cancel order'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await context.read<OrdersProvider>().cancelOrder(widget.orderId);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Order cancel ho gaya')),
+      );
+    }
+  }
+
+  String _labelOfItem(OrderItem it) =>
+      it.variant.isNotEmpty ? it.variant : it.size;
+
+  String _orderText(Order o, List<OrderItem> items, bool showPrice) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
+    final when = DateFormat('dd MMM yyyy, hh:mm a').format(dt);
+    final b = StringBuffer()
+      ..writeln('*OUTLET Order*')
+      ..writeln('Order: ${o.id}')
+      ..writeln('Date: $when')
+      ..writeln('Customer: ${o.customerName}');
+    if (o.shopName.isNotEmpty) b.writeln('Shop: ${o.shopName}');
+    if (o.city.isNotEmpty) b.writeln('City: ${o.city}');
+    if (o.mobile.isNotEmpty) b.writeln('Mobile: ${o.mobile}');
+    if (o.address.isNotEmpty) b.writeln('Address: ${o.address}');
+    if (o.note.isNotEmpty) b.writeln('Note: ${o.note}');
+    b.writeln('---');
+    for (var i = 0; i < items.length; i++) {
+      final it = items[i];
+      final label = _labelOfItem(it);
+      final line = StringBuffer('${i + 1}. ${it.name}');
+      if (label.isNotEmpty) line.write(' ($label)');
+      line.write(' x ${it.qty}');
+      if (showPrice) line.write('  ${money(it.rate)}');
+      b.writeln(line);
+    }
+    b.writeln('---');
+    b.writeln('Total items: ${items.length}');
+    if (showPrice) b.writeln('Total: ${money(o.total)}');
+    return b.toString();
+  }
+
+  /// The default PDF font is Latin-only; replace other scripts with '?' so
+  /// a Gujarati/Hindi product name can never crash PDF generation. WhatsApp
+  /// text keeps the original Unicode.
+  String _pdfSafe(String s) => s.replaceAll(RegExp(r'[^\x20-\x7E\n]'), '?');
+
+  Future<List<int>> _buildPdf(Order o, List<OrderItem> items, bool showPrice) async {
+    final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
+    final when = DateFormat('dd MMM yyyy, hh:mm a').format(dt);
+    final doc = pw.Document();
+    doc.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(28),
+        build: (context) => [
+          pw.Text('OUTLET',
+              style: pw.TextStyle(fontSize: 24, fontWeight: pw.FontWeight.bold)),
+          pw.SizedBox(height: 4),
+          pw.Text('Order ${_pdfSafe(o.id)}',
+              style: const pw.TextStyle(fontSize: 13)),
+          pw.SizedBox(height: 12),
+          pw.Text('Date: $when'),
+          pw.Text('Customer: ${_pdfSafe(o.customerName)}'),
+          if (o.shopName.isNotEmpty) pw.Text('Shop: ${_pdfSafe(o.shopName)}'),
+          if (o.city.isNotEmpty) pw.Text('City: ${_pdfSafe(o.city)}'),
+          if (o.mobile.isNotEmpty) pw.Text('Mobile: ${_pdfSafe(o.mobile)}'),
+          if (o.address.isNotEmpty) pw.Text('Address: ${_pdfSafe(o.address)}'),
+          if (o.note.isNotEmpty) pw.Text('Note: ${_pdfSafe(o.note)}'),
+          pw.Divider(),
+          for (var i = 0; i < items.length; i++)
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(vertical: 3),
+              child: pw.Text(
+                '${i + 1}. ${_pdfSafe(items[i].name)}'
+                '${_labelOfItem(items[i]).isEmpty ? '' : ' (${_pdfSafe(_labelOfItem(items[i]))})'}'
+                ' x ${items[i].qty}'
+                '${showPrice ? '  Rs. ${items[i].rate.toStringAsFixed(2)}' : ''}',
+              ),
+            ),
+          pw.Divider(),
+          pw.Text('Total items: ${items.length}'),
+          if (showPrice)
+            pw.Text('Total: Rs. ${o.total.toStringAsFixed(2)}',
+                style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 15)),
+        ],
+      ),
+    );
+    return doc.save();
+  }
+
+  Future<void> _share(Order o) async {
+    final items = _items;
+    if (items == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Items load ho rahe hain - ek second ruko')),
+      );
+      return;
+    }
+    final showPrice = context.read<SettingsProvider>().showPrice;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(10, 4, 10, 8),
+                child: Text('Order share karo',
+                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+              ),
+              ListTile(
+                minVerticalPadding: 14,
+                leading: const Icon(Icons.chat, color: AppColors.ok, size: 30),
+                title: const Text('WhatsApp par text bhejo',
+                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
+                subtitle: const Text('Order ki poori detail text me'),
+                onTap: () => Navigator.pop(sheetContext, 'text'),
+              ),
+              ListTile(
+                minVerticalPadding: 14,
+                leading: const Icon(Icons.picture_as_pdf_outlined,
+                    color: AppColors.danger, size: 30),
+                title: const Text('PDF share karo',
+                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
+                subtitle: const Text('Saaf PDF - WhatsApp/print ke liye'),
+                onTap: () => Navigator.pop(sheetContext, 'pdf'),
+              ),
+              ListTile(
+                minVerticalPadding: 14,
+                leading: const Icon(Icons.copy, color: AppColors.accent, size: 28),
+                title: const Text('Text copy karo',
+                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
+                onTap: () => Navigator.pop(sheetContext, 'copy'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    final text = _orderText(o, items, showPrice);
+    try {
+      if (action == 'copy') {
+        await Clipboard.setData(ClipboardData(text: text));
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Order text copy ho gaya')),
+          );
+        }
+      } else if (action == 'text') {
+        final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(text)}');
+        final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+        if (!ok && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('WhatsApp nahi khul paya')),
+          );
+        }
+      } else if (action == 'pdf') {
+        final bytes = await _buildPdf(o, items, showPrice);
+        await Printing.sharePdf(
+          bytes: Uint8List.fromList(bytes),
+          filename: 'OUTLET_${o.id}.pdf',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Share nahi hua - dobara try karo')),
+        );
+      }
+    }
   }
 
   /// Deletes an out-of-stock item from this order.
@@ -160,7 +385,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text('Order ${o.id}', style: const TextStyle(fontSize: 19)),
-        actions: [StatusChip(packed: o.isPacked), const SizedBox(width: 14)],
+        actions: [
+          StatusChip(status: o.status),
+          IconButton(
+            tooltip: 'Order share karo',
+            icon: const Icon(Icons.share_outlined),
+            onPressed: () => _share(o),
+          ),
+          const SizedBox(width: 6),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -176,11 +409,32 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           const SizedBox(height: 16),
           _totalCard(o),
           const SizedBox(height: 18),
-          if (!o.isPacked)
+          if (o.isOpen)
             FilledButton.icon(
               onPressed: _markDone,
               icon: const Icon(Icons.check_circle, size: 28),
               label: const Text('Mark as Done'),
+            )
+          else if (o.isCancelled)
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.danger, width: 1.4),
+              ),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.cancel_outlined, color: AppColors.danger, size: 28),
+                  SizedBox(width: 10),
+                  Text('Order cancel ho gaya',
+                      style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.danger)),
+                ],
+              ),
             )
           else
             Container(
@@ -199,6 +453,21 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 ],
               ),
             ),
+          if (o.isOpen) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.danger,
+                side: const BorderSide(color: AppColors.danger, width: 1.4),
+                minimumSize: const Size.fromHeight(54),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              onPressed: () => _cancelOrder(o),
+              icon: const Icon(Icons.cancel_outlined, size: 24),
+              label: const Text('Order cancel karo',
+                  style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
+            ),
+          ],
           const SizedBox(height: 30),
         ],
       ),
@@ -398,12 +667,20 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                       ],
                     ),
                   ),
-                  if (it.dbId != null)
+                  if (it.dbId != null) ...[
+                    IconButton(
+                      tooltip: 'Qty badlo',
+                      icon: const Icon(Icons.edit_outlined,
+                          color: AppColors.accent, size: 24),
+                      onPressed: () => _editQty(it),
+                    ),
                     IconButton(
                       tooltip: 'Remove this item',
-                      icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 26),
+                      icon: const Icon(Icons.delete_outline,
+                          color: AppColors.danger, size: 26),
                       onPressed: () => _deleteItem(it),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -668,6 +945,74 @@ class _OrderImageViewerState extends State<_OrderImageViewer> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Big +/- quantity picker used when editing an existing order line.
+class _QtyDialog extends StatefulWidget {
+  final int initial;
+  final String title;
+  const _QtyDialog({required this.initial, required this.title});
+
+  @override
+  State<_QtyDialog> createState() => _QtyDialogState();
+}
+
+class _QtyDialogState extends State<_QtyDialog> {
+  late int _qty = widget.initial < 1 ? 1 : widget.initial;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('Nayi quantity chuno',
+              style: TextStyle(fontSize: 14.5, color: AppColors.textDim)),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _step(Icons.remove, _qty > 1 ? () => setState(() => _qty--) : null),
+              SizedBox(
+                width: 76,
+                child: Text(
+                  '$_qty',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.accent),
+                ),
+              ),
+              _step(Icons.add, () => setState(() => _qty++)),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _qty),
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+
+  Widget _step(IconData icon, VoidCallback? onTap) {
+    return SizedBox(
+      width: 56,
+      height: 56,
+      child: IconButton(
+        onPressed: onTap,
+        icon: Icon(icon, size: 28, color: AppColors.accent),
       ),
     );
   }

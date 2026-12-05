@@ -226,6 +226,31 @@ class CatalogProvider extends ChangeNotifier {
     SyncService.I.schedule();
   }
 
+  /// Full product edit: name, rate, subcategory, variant labels and their
+  /// default "+" quantities. Stock-out labels that no longer exist are
+  /// pruned so the catalog never shows a ghost variant.
+  Future<void> updateProduct({
+    required Product product,
+    required String name,
+    required double rate,
+    required String subcategoryId,
+    required List<String> variants,
+    required Map<String, int> variantQty,
+  }) async {
+    product.name = name.trim();
+    product.rate = rate;
+    product.subcategoryId = subcategoryId;
+    product.variants = variants;
+    product.variantQty = variantQty;
+    product.stockOutVariants =
+        product.stockOutVariants.where(variants.contains).toList();
+    product.dirty = true;
+    product.updatedAt = nowMs();
+    await LocalDb.I.upsertProduct(product);
+    await reload();
+    SyncService.I.schedule();
+  }
+
   /// Partial out of stock: ONE variant label (e.g. only "B" of an A+B
   /// product) is marked out of stock in red. The other variants stay active
   /// in the catalog. Toggling back returns the variant to In Stock.

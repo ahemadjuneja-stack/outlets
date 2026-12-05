@@ -25,7 +25,7 @@ class OrdersScreen extends StatefulWidget {
 }
 
 class _OrdersScreenState extends State<OrdersScreen> {
-  String _filter = 'new'; // new (Pending) | packed (Done) | all
+  String _filter = 'new'; // new (Pending) | packed (Done) | cancelled | all
 
   /// Muted premium palette cycled across the order strips so each
   /// order line has its own color.
@@ -41,9 +41,12 @@ class _OrdersScreenState extends State<OrdersScreen> {
   @override
   Widget build(BuildContext context) {
     final orders = context.watch<OrdersProvider>().orders;
-    final filtered = _filter == 'all'
-        ? orders
-        : orders.where((o) => _filter == 'new' ? !o.isPacked : o.isPacked).toList();
+    final filtered = switch (_filter) {
+      'all' => orders,
+      'packed' => orders.where((o) => o.isPacked).toList(),
+      'cancelled' => orders.where((o) => o.isCancelled).toList(),
+      _ => orders.where((o) => o.isOpen).toList(),
+    };
 
     return Scaffold(
       appBar: AppBar(title: const Text('Customer Orders')),
@@ -51,14 +54,20 @@ class _OrdersScreenState extends State<OrdersScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-            child: Row(
-              children: [
-                _chip('Pending', 'new', orders.where((o) => !o.isPacked).length),
-                const SizedBox(width: 10),
-                _chip('Done', 'packed', orders.where((o) => o.isPacked).length),
-                const SizedBox(width: 10),
-                _chip('All', 'all', orders.length),
-              ],
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _chip('Pending', 'new', orders.where((o) => o.isOpen).length),
+                  const SizedBox(width: 10),
+                  _chip('Done', 'packed', orders.where((o) => o.isPacked).length),
+                  const SizedBox(width: 10),
+                  _chip('Cancelled', 'cancelled',
+                      orders.where((o) => o.isCancelled).length),
+                  const SizedBox(width: 10),
+                  _chip('All', 'all', orders.length),
+                ],
+              ),
             ),
           ),
           Expanded(
@@ -167,7 +176,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 ),
                 Padding(
                   padding: const EdgeInsets.only(right: 10),
-                  child: _statusChip(o.isPacked, color),
+                  child: _statusChip(o, color),
                 ),
               ],
             ),
@@ -177,23 +186,34 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
-  /// Compact PENDING / DONE chip for the slim strips - tinted with the
-  /// order's own color.
-  Widget _statusChip(bool packed, Color color) {
+  /// Compact PENDING / DONE / CANCELLED chip for the slim strips -
+  /// tinted with the order's own color.
+  Widget _statusChip(Order o, Color color) {
+    final cancelled = o.isCancelled;
+    final packed = o.isPacked;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: packed ? AppColors.ok : color.withOpacity(0.18),
+        color: cancelled
+            ? AppColors.danger.withOpacity(0.2)
+            : packed
+                ? AppColors.ok
+                : color.withOpacity(0.18),
         borderRadius: BorderRadius.circular(8),
-        border: packed ? null : Border.all(color: color, width: 1),
+        border: (packed && !cancelled)
+            ? null
+            : Border.all(
+                color: cancelled ? AppColors.danger : color, width: 1),
       ),
       child: Text(
-        packed ? 'DONE' : 'PENDING',
+        cancelled ? 'CANCELLED' : (packed ? 'DONE' : 'PENDING'),
         style: TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w900,
           letterSpacing: 0.5,
-          color: packed ? Colors.black : color,
+          color: cancelled
+              ? AppColors.danger
+              : (packed ? Colors.black : color),
         ),
       ),
     );

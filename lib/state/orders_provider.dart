@@ -104,6 +104,21 @@ class OrdersProvider extends ChangeNotifier {
     SyncService.I.schedule();
   }
 
+  /// Cancels a pending order (kept in history with a CANCELLED status).
+  Future<void> cancelOrder(String orderId) async {
+    await LocalDb.I.updateOrderStatus(orderId, 'cancelled');
+    await reload();
+    SyncService.I.schedule();
+  }
+
+  /// Changes one line item's quantity and recalculates the order total +
+  /// item count in a single transaction, then syncs it.
+  Future<void> updateItemQty(String orderId, int itemId, int qty) async {
+    await LocalDb.I.updateOrderItemQty(orderId, itemId, qty);
+    await reload();
+    SyncService.I.schedule();
+  }
+
   /// Deletes one item from an order (e.g. it is out of stock). Totals and
   /// the item count stay consistent and the change syncs to every device.
   Future<void> deleteOrderItem(String orderId, int itemId) async {

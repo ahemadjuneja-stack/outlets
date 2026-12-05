@@ -10,7 +10,6 @@ import 'package:flutter/foundation.dart';
 ///
 ///   godown_enabled        hide the Godown tab for everyone / a segment
 ///   orders_tab_enabled    hide the Orders tab (e.g. during a rework)
-///   razorpay_enabled      turn the payment gateway button on/off instantly
 ///   latest_version_code   force-update gate (0 = rely on GitHub Releases)
 ///   update_required       update is mandatory (no "Later" button)
 ///   apk_download_url      where the forced-update APK lives
@@ -44,7 +43,6 @@ class RemoteConfigService extends ChangeNotifier {
       await _rc!.setDefaults(const {
         'godown_enabled': true,
         'orders_tab_enabled': true,
-        'razorpay_enabled': true,
         'latest_version_code': 0,
         'update_required': false,
         'apk_download_url': '',
@@ -114,9 +112,6 @@ class RemoteConfigService extends ChangeNotifier {
 
   /// Admin can hide the Orders tab remotely.
   bool get ordersTabEnabled => _bool('orders_tab_enabled');
-
-  /// Razorpay checkout button - on/off instantly, no store release.
-  bool get razorpayEnabled => _bool('razorpay_enabled');
 
   // ---------------------- remote update flags ------------------------
 

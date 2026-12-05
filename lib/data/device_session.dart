@@ -63,11 +63,28 @@ class DeviceSession {
   }
 
   /// Registers this phone for [uid]. Returns false only when the account
-  /// is already ACTIVE on the maximum number of OTHER phones.
+  /// is already ACTIVE on the maximum number of OTHER phones, or when an
+  /// admin has removed this exact phone (revocation marker).
   Future<bool> register(String uid) async {
     try {
       final fs = FirebaseFirestore.instance;
       final id = await deviceId();
+
+      // Admin removed THIS phone earlier: force a real sign-out and clear
+      // the one-shot marker so a later explicit sign-in can work again.
+      // Without this check, reopening the app would silently recreate the
+      // device doc that the admin deleted.
+      final revoked = await fs
+          .doc('vendors/$uid/revokedDevices/$id')
+          .get(const GetOptions(source: Source.server));
+      if (revoked.exists) {
+        try {
+          await revoked.reference.delete();
+        } catch (_) {}
+        _remoteSignOut();
+        return false;
+      }
+
       final snap = await fs
           .collection('vendors/$uid/devices')
           .get(const GetOptions(source: Source.server));

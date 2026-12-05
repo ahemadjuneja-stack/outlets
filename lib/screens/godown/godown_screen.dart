@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app_theme.dart';
+import '../../config/build_config.dart';
 import '../../data/update_service.dart';
 import '../../state/auth_provider.dart';
 import '../../state/catalog_provider.dart';
@@ -53,10 +54,14 @@ class GodownScreen extends StatelessWidget {
                 await context.read<AuthProvider>().signOut();
               }
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'update', child: Text('Check for Update')),
-              PopupMenuItem(value: 'deleted', child: Text('Recently Deleted')),
-              PopupMenuItem(value: 'logout', child: Text('Sign Out')),
+            itemBuilder: (_) => [
+              // The Play Store build is updated by the store, so it must
+              // not offer a GitHub APK self-update at all.
+              if (BuildConfig.otaEnabled)
+                const PopupMenuItem(
+                    value: 'update', child: Text('Check for Update')),
+              const PopupMenuItem(value: 'deleted', child: Text('Recently Deleted')),
+              const PopupMenuItem(value: 'logout', child: Text('Sign Out')),
             ],
           ),
         ],

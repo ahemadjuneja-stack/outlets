@@ -15,6 +15,7 @@ import '../state/catalog_provider.dart';
 import '../state/orders_provider.dart';
 import '../state/settings_provider.dart';
 import '../widgets/error_boundary.dart';
+import '../widgets/pin_gate.dart';
 import 'catalog/catalog_screen.dart';
 import 'godown/godown_screen.dart';
 import 'godown/orders_screen.dart';
@@ -156,9 +157,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final screens = <Widget>[
       const FeatureBoundary(feature: 'Catalog', child: CatalogScreen()),
       if (showOrders)
-        const FeatureBoundary(feature: 'Orders', child: OrdersScreen()),
+        const FeatureBoundary(
+          feature: 'Orders',
+          child: PinGate(title: 'Orders', child: OrdersScreen()),
+        ),
       if (showGodown)
-        const FeatureBoundary(feature: 'Godown', child: GodownScreen()),
+        const FeatureBoundary(
+          feature: 'Godown',
+          child: PinGate(title: 'Godown', child: GodownScreen()),
+        ),
     ];
     final destinations = <Widget>[
       const NavigationDestination(

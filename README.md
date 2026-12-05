@@ -27,9 +27,9 @@ Offline-first mobile catalog, order-taking and godown/staff order-packing app bu
 | Godown - Customer Orders | Date, customer, shop, city; tap for full packing view with large product photos; New -> Packed flow |
 | Recently Deleted | 30-day recovery of accidentally deleted categories/subcategories/products (local + synced deletes) |
 | Multi-device | Same vendor account on vendor's phone and shop staff's phone - no staff code. Orders taken outside appear for staff to pack |
-| Subscription | `vendors/{uid}/account/main` with `isActive`, `expiryDate`, `maxDevices`, `plan` - ready for future Razorpay |
+| Subscription | `vendors/{uid}/account/main` with `isActive`, `expiryDate`, `maxDevices`, `plan` - renewals handled outside the app |
 | Settings | **Show Price** toggle (OFF by default): when OFF, no price box while adding products and no prices in the product view, cart or orders - customers read prices from the photos |
-| OTA updates | **Fully automatic**: every push to main -> CI builds + GitHub Release -> the app checks by itself (on start, every ~12 min, on app resume) via the GitHub Releases API, silently pre-downloads the APK and shows an Install prompt; local DB and private images survive. Firestore `app_config/version` stays as a manual fallback |
+| OTA updates | **GitHub flavor only**: CI builds + GitHub Release on a version tag -> the app checks by itself (on start, every ~12 min, on app resume), silently pre-downloads the APK and shows an Install prompt; local DB and private images survive. The **Play Store flavor has no install-packages permission and no self-update** (see Build flavors) |
 
 ## Project structure
 
@@ -44,7 +44,7 @@ lib/
     sync_service.dart           # Firestore push/pull engine (2-way, LWW)
     update_service.dart         # in-app OTA update
   state/
-    auth_provider.dart          # real Firebase email/password auth
+    auth_provider.dart          # Firebase Google Sign-In (Google only)
     catalog_provider.dart       # categories/subcategories/products
     cart_provider.dart          # cart (local)
     orders_provider.dart        # orders (local-first, synced)
@@ -59,10 +59,33 @@ lib/
                                 # orders, order_detail, recently_deleted
     settings_screen.dart        # Show Price toggle (OFF by default)
   widgets/common.dart           # SyncedImage, ThumbCard, QtyStepper, badges...
-android/                        # Gradle 8.4 / AGP 8.3 / minSdk 23 / targetSdk 34
-.github/workflows/build_apk.yml # CI: build + GitHub Releases
+android/                        # Gradle 8.4 / AGP 8.3 / minSdk 23 / targetSdk 36
+.github/workflows/build_apk.yml # CI: github-flavor APK + GitHub Releases
+.github/workflows/build_store.yml # CI: Play Store AAB artifact (no release)
 firestore.rules                 # per-vendor security rules
 ```
+
+## Build flavors (Play Store vs sideload)
+
+Both flavors share the same `applicationId` (`com.outlet.app`) so existing
+vendors can update in place.
+
+| Flavor | Command | Permissions | Self-update |
+| --- | --- | --- | --- |
+| `github` (sideload/OTA) | `flutter build apk --release --flavor github` | `REQUEST_INSTALL_PACKAGES` (from `src/github/AndroidManifest.xml`) | Yes, via GitHub Releases |
+| `store` (Play) | `flutter build appbundle --release --flavor store --dart-define=STORE_BUILD=true` | No install-packages, no storage/media permissions | No (Play handles updates) |
+
+`src/main/AndroidManifest.xml` strips the broad media/storage permissions
+merged by `open_filex`; `image_picker` uses the Android Photo Picker and
+needs none. The store build is verified in CI (`build_store.yml`) and fails
+if `REQUEST_INSTALL_PACKAGES` leaks into the AAB.
+
+## Account deletion and privacy
+
+Settings → **Account aur data** contains the in-app **Account delete karo**
+flow (re-verifies Google, deletes Firestore profile/catalog/orders/devices,
+wipes local DB/photos/PIN, deletes the Firebase user) and the privacy policy
+link. Policy text: [`docs/PRIVACY_POLICY.md`](docs/PRIVACY_POLICY.md).
 
 ## Firestore structure
 
@@ -84,10 +107,10 @@ Photos sync as downscaled JPEG (base64) inside the Firestore documents (max ~900
 
 ## Setup (first time)
 
-1. **Install Flutter** (stable channel) - https://docs.flutter.dev/get-started/install
+1. **Install Flutter 3.35.5** (the version pinned in both CI workflows) - https://docs.flutter.dev/get-started/install
 2. **Create a Firebase project** at https://console.firebase.google.com
 3. **Add an Android app** with package name exactly `com.outlet.app`, then download `google-services.json` and place it at `android/app/google-services.json`.
-   > This repository already contains the real `google-services.json` for the `outlets-4616d` Firebase project, so builds work out of the box. Replace it only if you switch to your own Firebase project.
+   > `google-services.json` is git-ignored (it contains the project API key). CI restores it from the `GOOGLE_SERVICES_JSON` repository secret. Replace it only if you switch to your own Firebase project.
 4. In Firebase console enable **Authentication -> Email/Password**.
 5. **Create a Firestore database** (production mode).
 6. **Deploy the security rules**: paste the contents of `firestore.rules` into Firestore -> Rules (or run `firebase deploy --only firestore:rules` with the Firebase CLI).

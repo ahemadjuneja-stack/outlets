@@ -120,7 +120,8 @@ class Subcategory {
 
 class Product {
   final String id;
-  final String subcategoryId;
+  /// Editable: the vendor can move a product to another subcategory.
+  String subcategoryId;
   String name;
   double rate;
   List<String> sizes; // whatever custom sizes the vendor typed
@@ -388,6 +389,12 @@ class Order {
   });
 
   bool get isPacked => status == 'packed';
+
+  /// Cancelled orders are kept in history but are no longer shop work.
+  bool get isCancelled => status == 'cancelled';
+
+  /// Still needs action (not packed and not cancelled).
+  bool get isOpen => !isPacked && !isCancelled;
 
   factory Order.fromMap(Map<String, dynamic> m, {List<OrderItem> items = const []}) => Order(
         id: m['id'] as String,

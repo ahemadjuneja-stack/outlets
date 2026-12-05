@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
+import '../config/build_config.dart';
 import '../widgets/common.dart';
 import 'crash_reporter.dart';
 import 'local_db.dart';
@@ -76,6 +77,11 @@ class UpdateService {
       '$docsPath/updates/outlet-${u.versionCode}.apk';
 
   static Future<AppUpdate?> fetchLatest({bool forceRefresh = false}) async {
+    // Play Store builds NEVER self-update: the flavor has no
+    // REQUEST_INSTALL_PACKAGES permission, and checking GitHub would only
+    // offer an APK the app cannot install. Updates come from the Play Store.
+    if (!BuildConfig.otaEnabled) return null;
+
     // 0) Remote Config override - the ADMIN can force an update instantly
     //    from the Firebase console (latestVersionCode + apkDownloadUrl +
     //    updateRequired) without waiting for a CI release.
@@ -252,6 +258,7 @@ class UpdateService {
 /// safe to call repeatedly, it never stacks gates.
 Future<void> backgroundUpdateCheck(BuildContext context,
     {bool forceRefresh = false}) async {
+  if (!BuildConfig.otaEnabled) return;
   if (UpdateService._busy || UpdateService.gateVisible) return;
   UpdateService._busy = true;
   try {
