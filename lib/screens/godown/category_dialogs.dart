@@ -145,7 +145,7 @@ Future<void> showAddSubcategoryDialog(
   ImportedPhoto? photo;
   final hasInitial =
       initialCategoryId != null && catalog.categories.any((c) => c.id == initialCategoryId);
-  String categoryId = hasInitial ? initialCategoryId! : catalog.categories.first.id;
+  String categoryId = hasInitial ? initialCategoryId : catalog.categories.first.id;
   await showDialog(
     context: context,
     builder: (_) => StatefulBuilder(

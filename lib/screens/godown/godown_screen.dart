@@ -200,7 +200,6 @@ class _SquareTile extends StatelessWidget {
   final IconData icon;
   final String label;
   final String? sublabel;
-  final bool sublabelRed;
   final VoidCallback onTap;
 
   const _SquareTile({
@@ -208,7 +207,6 @@ class _SquareTile extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.sublabel,
-    this.sublabelRed = false,
   });
 
   @override
@@ -242,7 +240,7 @@ class _SquareTile extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
-                    color: sublabelRed ? AppColors.danger : AppColors.textDim,
+                    color: AppColors.textDim,
                   ),
                 ),
               ],
