@@ -90,6 +90,15 @@ jobs:
       - name: Pub get
         run: flutter pub get
 
+      - name: Analyze
+        # Keep EXACTLY in sync with build_apk.yml: the same gates run
+        # before every release build, whichever flavor ships it.
+        # --no-fatal-infos: style infos do not fail; warnings/errors do.
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        run: flutter test
+
       - name: Build Play Store AAB
         run: |
           flutter build appbundle --release \
@@ -104,17 +113,84 @@ jobs:
       - name: Verify the store build cannot install APKs
         # Compliance gate: fail the build if REQUEST_INSTALL_PACKAGES is
         # present in the merged store manifest (proto binary in the AAB).
+        # The binary XML can hold strings as UTF-8 OR UTF-16LE - plain
+        # `strings` only sees the former, `strings -e l` the latter, so
+        # BOTH encodings are scanned and the permission cannot hide in
+        # the wide-char representation.
         run: |
-          if unzip -p dist/outlet-store.aab base/manifest/AndroidManifest.xml \
-              | strings | grep -q "REQUEST_INSTALL_PACKAGES"; then
+          MANIFEST=$(mktemp)
+          unzip -p dist/outlet-store.aab base/manifest/AndroidManifest.xml > "$MANIFEST"
+          if strings "$MANIFEST" | grep -q "REQUEST_INSTALL_PACKAGES" \
+             || strings -e l "$MANIFEST" | grep -q "REQUEST_INSTALL_PACKAGES"; then
             echo "ERROR: REQUEST_INSTALL_PACKAGES leaked into the Play Store build."
             exit 1
           fi
-          echo "OK: store manifest has no REQUEST_INSTALL_PACKAGES."
+          echo "OK: store manifest has no REQUEST_INSTALL_PACKAGES (UTF-8 and UTF-16LE scanned)."
+
+      - name: Build release-signed store APK (phones outside Play)
+        # Same store flavor and the SAME release keystore as the AAB, so
+        # vendors who got the app outside Play can update it later from
+        # either channel (identical signature). Self-update stays
+        # compiled out (STORE_BUILD=true) - this artifact is handed over
+        # manually, never auto-installed by the app.
+        run: |
+          flutter build apk --release \
+            --flavor store \
+            --dart-define=STORE_BUILD=true
+          APK="build/app/outputs/flutter-apk/app-store-release.apk"
+          test -f "$APK"
+          cp "$APK" dist/outlet-store-signed.apk
+          ls -la dist
+
+      - name: Verify the signed store APK
+        # Gate 1 (release-signed): the APK must pass apksigner verify AND
+        # its signer certificate must be the RELEASE keystore restored
+        # above - a debug-signed or unsigned artifact must never reach a
+        # vendor's phone as an "update" (install would brick on the OTA
+        # path and Play rejects foreign certs).
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BUILD_TOOLS/apksigner" verify --print-certs dist/outlet-store-signed.apk > /tmp/apk-certs.txt
+          grep -q "Signer #1 certificate SHA-256 digest" /tmp/apk-certs.txt
+          keytool -list -v -keystore android/app/outlet-release.jks \
+            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > /tmp/ks-certs.txt 2>/dev/null
+          APK_SHA="$(grep -m1 'SHA-256 digest' /tmp/apk-certs.txt | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
+          KS_SHA="$(grep -m1 'SHA256:' /tmp/ks-certs.txt | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
+          if [ -z "$APK_SHA" ] || [ -z "$KS_SHA" ]; then
+            echo "ERROR: could not read the signer certificate (APK or keystore)."
+            exit 1
+          fi
+          if [ "$APK_SHA" != "$KS_SHA" ]; then
+            echo "ERROR: the APK is not signed by the release keystore (debug-signed?)."
+            exit 1
+          fi
+          echo "OK: APK is release-signed by the keystore certificate ($APK_SHA)."
+
+      - name: Verify the store APK has no install permission
+        # Gate 2 (compliance): aapt2 decodes the APK's binary manifest -
+        # REQUEST_INSTALL_PACKAGES must not be there, same rule as the AAB.
+        run: |
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          if "$BUILD_TOOLS/aapt2" dump permissions dist/outlet-store-signed.apk \
+              | grep -q "REQUEST_INSTALL_PACKAGES"; then
+            echo "ERROR: REQUEST_INSTALL_PACKAGES leaked into the store APK."
+            exit 1
+          fi
+          echo "OK: store APK permissions are clean."
 
       - name: Upload AAB artifact
         uses: actions/upload-artifact@v4
         with:
           name: outlet-store-aab
           path: dist/outlet-store.aab
+          if-no-files-found: error
+
+      - name: Upload signed store APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: outlet-store-signed-apk
+          path: dist/outlet-store-signed.apk
           if-no-files-found: error
