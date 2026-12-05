@@ -154,10 +154,18 @@ jobs:
         run: |
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           "$BUILD_TOOLS/apksigner" verify --print-certs dist/outlet-store-signed.apk > /tmp/apk-certs.txt
-          grep -q "Signer #1 certificate SHA-256 digest" /tmp/apk-certs.txt
-          keytool -list -v -keystore android/app/outlet-release.jks \
-            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > /tmp/ks-certs.txt 2>/dev/null
-          APK_SHA="$(grep -m1 'SHA-256 digest' /tmp/apk-certs.txt | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
+          cat /tmp/apk-certs.txt
+          if ! keytool -list -v -keystore android/app/outlet-release.jks \
+              -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > /tmp/ks-certs.txt 2>&1; then
+            echo "ERROR: keytool could not read the release keystore."
+            cat /tmp/ks-certs.txt
+            exit 1
+          fi
+          # Build-tools 36 and older print "Signer #1 certificate SHA-256 digest:",
+          # newer ones print one line per scheme ("V2 Signer: certificate ...").
+          # Match both; sort -u collapses the same certificate listed twice,
+          # while two DIFFERENT signers stay two lines and fail the comparison.
+          APK_SHA="$(grep 'certificate SHA-256 digest:' /tmp/apk-certs.txt | grep -v 'Source Stamp' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f' | sort -u)"
           KS_SHA="$(grep -m1 'SHA256:' /tmp/ks-certs.txt | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
           if [ -z "$APK_SHA" ] || [ -z "$KS_SHA" ]; then
             echo "ERROR: could not read the signer certificate (APK or keystore)."
@@ -174,8 +182,9 @@ jobs:
         # REQUEST_INSTALL_PACKAGES must not be there, same rule as the AAB.
         run: |
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          if "$BUILD_TOOLS/aapt2" dump permissions dist/outlet-store-signed.apk \
-              | grep -q "REQUEST_INSTALL_PACKAGES"; then
+          "$BUILD_TOOLS/aapt2" dump permissions dist/outlet-store-signed.apk > /tmp/apk-perms.txt
+          cat /tmp/apk-perms.txt
+          if grep -q "REQUEST_INSTALL_PACKAGES" /tmp/apk-perms.txt; then
             echo "ERROR: REQUEST_INSTALL_PACKAGES leaked into the store APK."
             exit 1
           fi
