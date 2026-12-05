@@ -82,6 +82,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           if (b64 != null && b64.isNotEmpty) it.photoBase64 = b64;
         }
       }
+      // The lean orderItems() query selects NO photo_base64 column. When
+      // no file could be found for this row either, load JUST this one
+      // row's base64 lazily - one small query per photo-less item,
+      // never for the whole list.
+      if ((it.photoPath == null || it.photoPath!.isEmpty) &&
+          (it.photoBase64 == null || it.photoBase64!.isEmpty) &&
+          it.dbId != null) {
+        it.photoBase64 = await LocalDb.I.orderItemPhotoBase64(it.dbId!);
+      }
       out.add(it);
     }
     return out;
@@ -581,11 +590,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ONE photo per product (natural ratio). Only whole-product
-          // states show an overlay badge; per-variant stock lives in the
-          // variant rows below. Tap opens the full-screen viewer.
+          // ONE photo per product (natural ratio). The item's OWN
+          // snapshot path comes first; the recovered map is only a
+          // fallback for legacy rows. Only whole-product states show an
+          // overlay badge; per-variant stock lives in the variant rows
+          // below. Tap opens the full-screen viewer.
           NaturalPhoto(
-            photoPath: _photoPaths[first.dbId],
+            photoPath: first.photoPath ?? _photoPaths[first.dbId],
             photoBase64: first.photoBase64,
             onTap: () => _openViewer(first),
             overlay: productGone || (wholeOut && singleVariant) ? _goneStockBadge() : null,
