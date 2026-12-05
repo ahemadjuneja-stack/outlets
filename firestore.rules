@@ -65,6 +65,19 @@ service cloud.firestore {
           || d.get('syncedAt', null) == request.time;
     }
 
+    // Catalog / order WRITES require a verified email AND a live,
+    // unexpired subscription. Reads stay open to the owner so cached
+    // offline data keeps working: SyncService leaves rejected writes dirty
+    // and retries them automatically once the account is renewed.
+    // Admin console writes bypass this (admin manages subscriptions).
+    // One extra get() per write is well inside the 10-access rule budget.
+    function canWriteVendorData(vendorId) {
+      return isOwner(vendorId)
+          && request.auth.token.email_verified == true
+          && get(/databases/$(database)/documents/vendors/$(vendorId)/account/main).data.isActive == true
+          && get(/databases/$(database)/documents/vendors/$(vendorId)/account/main).data.expiryDate > request.time.toMillis();
+    }
+
     // =================== vendor subtree ===================
     // Every path below is deny-by-default: a vendor can ONLY touch its
     // own subtree, and only the specific collections the app uses with
@@ -191,7 +204,7 @@ service cloud.firestore {
         }
 
         allow read: if isOwner(vendorId) || isAdmin();
-        allow create, update: if (isOwner(vendorId) || isAdmin())
+        allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                               && categoryOk(request.resource.data);
         // Catalog deletes are SOFT (the 'deleted' flag) - never a hard
         // document delete, so history is always recoverable.
@@ -220,7 +233,7 @@ service cloud.firestore {
         }
 
         allow read: if isOwner(vendorId) || isAdmin();
-        allow create, update: if (isOwner(vendorId) || isAdmin())
+        allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                               && subcategoryOk(request.resource.data);
         allow delete: if isAdmin();
       }
@@ -255,7 +268,7 @@ service cloud.firestore {
         }
 
         allow read: if isOwner(vendorId) || isAdmin();
-        allow create, update: if (isOwner(vendorId) || isAdmin())
+        allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                               && productOk(request.resource.data);
         allow delete: if isAdmin();
       }
@@ -301,7 +314,7 @@ service cloud.firestore {
         }
 
         allow read: if isOwner(vendorId) || isAdmin();
-        allow create, update: if (isOwner(vendorId) || isAdmin())
+        allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                               && orderOk(request.resource.data);
         allow delete: if isAdmin();
 
@@ -330,7 +343,7 @@ service cloud.firestore {
           }
 
           allow read: if isOwner(vendorId) || isAdmin();
-          allow create, update: if (isOwner(vendorId) || isAdmin())
+          allow create, update: if (canWriteVendorData(vendorId) || isAdmin())
                                 && itemOk(request.resource.data);
           // SyncService._pushOrders deletes leftover item docs when an
           // order's line-item list shrinks, so the OWNER must be able to
@@ -341,6 +354,13 @@ service cloud.firestore {
       }
 
       // Everything else under vendors/{vendorId} stays denied.
+    }
+
+    // Admin Console runs a collectionGroup('account') query. Rules are
+    // OR-ed across matches, so this adds admin read access without
+    // weakening the per-vendor owner rules above.
+    match /{path=**}/account/{doc} {
+      allow read: if isAdmin();
     }
 
     // App-wide OTA update config - read-only for logged-in users.

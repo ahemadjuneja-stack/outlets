@@ -35,6 +35,14 @@ class VendorProfile {
 /// works with a real vendor account. The session is cached so the app keeps
 /// opening offline; syncing resumes automatically when internet returns.
 class AuthProvider extends ChangeNotifier {
+  AuthProvider() {
+    // Admin removed this phone: DeviceSession sees the doc disappear and
+    // ends the local session. signOutCleanup is harmless (doc already gone).
+    DeviceSession.onRemoteSignOut = () {
+      signOut();
+    };
+  }
+
   /// Set by main() when Firebase.initializeApp() fails (bad google-services.json).
   static String? firebaseInitError;
 
@@ -478,6 +486,25 @@ class AuthProvider extends ChangeNotifier {
         });
       }
     } catch (_) {}
+  }
+
+  /// Creates the standard 30-day trial when a signed-in vendor has no
+  /// account doc (e.g. an old install, or a doc deleted by mistake).
+  /// Returns true only when the doc exists afterwards; the subscription
+  /// gate blocks instead of granting unlimited access when it fails.
+  Future<bool> createTrialAccountIfMissing() async {
+    final uid = this.uid;
+    if (uid == null) return false;
+    final ref = FirebaseFirestore.instance.doc('vendors/$uid/account/main');
+    try {
+      final snap = await ref.get(const GetOptions(source: Source.server));
+      if (snap.exists) return true;
+      await _ensureAccountDoc(uid);
+      final after = await ref.get(const GetOptions(source: Source.server));
+      return after.exists;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Keeps the login email + registration profile (outlet name /

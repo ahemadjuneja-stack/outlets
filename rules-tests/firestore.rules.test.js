@@ -39,6 +39,21 @@ function as(uid, email) {
   });
 }
 
+const asUnverified = (uid, email) =>
+  env.authenticatedContext(uid, { email, email_verified: false });
+
+const trialAccount = () => {
+  const now = Date.now();
+  return {
+    isActive: true,
+    plan: 'trial',
+    maxDevices: 2,
+    expiryDate: now + 30 * 24 * 3600 * 1000,
+    createdAt: now,
+    updatedAt: now,
+  };
+};
+
 const owner = () => as(VENDOR, 'vendor1@example.com');
 const otherVendor = () => as(OTHER, 'vendor2@example.com');
 const admin = () => as(ADMIN_UID, ADMIN_EMAIL);
@@ -132,6 +147,9 @@ test.after(async () => {
 
 test.beforeEach(async () => {
   await env.clearFirestore();
+  // Catalog / order writes now require a verified email and an ACTIVE,
+  // unexpired account doc. Seed the standard 30-day trial for vendor-1.
+  await owner().firestore().doc('vendors/vendor-1/account/main').set(trialAccount());
 });
 
 // ------------------------------------------------------------------ tests
@@ -419,4 +437,41 @@ test('6. other field caps reject out-of-range values', async () => {
   await assertFails(
     db.doc(own('orders/o1')).set(orderDoc({ status: 'shipped' })),
   );
+});
+
+test('8. writes need a verified email and an active, unexpired account', async () => {
+  const db = owner().firestore();
+  // Only admin may change isActive / expiryDate; the owner update rule
+  // allows profile fields only.
+  const acc = admin().firestore().doc('vendors/vendor-1/account/main');
+  await assertSucceeds(db.doc(own('categories/c1')).set(categoryDoc()));
+
+  // Inactive account: writes fail, READS still work (offline data kept).
+  await assertSucceeds(acc.update({ isActive: false }));
+  await assertFails(db.doc(own('categories/c2')).set(categoryDoc()));
+  await assertSucceeds(db.doc(own('categories/c1')).get());
+
+  await assertSucceeds(acc.update({ isActive: true }));
+  await assertSucceeds(db.doc(own('categories/c3')).set(categoryDoc()));
+
+  // Expired account: order writes fail.
+  await assertSucceeds(acc.update({ expiryDate: Date.now() - 1 }));
+  await assertFails(db.doc(own('orders/o1')).set(orderDoc()));
+  await assertSucceeds(acc.update({ expiryDate: Date.now() + 86400000 }));
+  await assertSucceeds(db.doc(own('orders/o1')).set(orderDoc()));
+
+  // Unverified email: no writes even with an active account.
+  const unverified = asUnverified(VENDOR, 'vendor1@example.com');
+  await assertFails(
+    unverified.firestore().doc(own('categories/c4')).set(categoryDoc()),
+  );
+});
+
+test('9. admin collectionGroup("account") read works, vendors cannot', async () => {
+  await as('vendor-3', 'vendor3@example.com')
+    .firestore()
+    .doc('vendors/vendor-3/account/main')
+    .set(trialAccount());
+  await assertSucceeds(admin().firestore().collectionGroup('account').get());
+  await assertFails(otherVendor().firestore().collectionGroup('account').get());
 });

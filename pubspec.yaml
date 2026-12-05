@@ -15,6 +15,9 @@ dependencies:
 
   # Firebase (online ~25%: auth, sync, subscription, OTA config)
   firebase_core: ^3.6.0
+  # App Check (monitoring first - enforcement is a CONSOLE setting).
+  # 0.3.1+4 is the last line compatible with firebase_core 3.x.
+  firebase_app_check: ^0.3.1+4
   firebase_auth: ^5.3.1
   cloud_firestore: ^5.4.4
   # Remote feature flags + forced OTA updates (admin console control)

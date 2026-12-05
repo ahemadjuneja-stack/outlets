@@ -32,7 +32,24 @@ class DeviceSession {
   static const int pruneAfterMs = 30 * 24 * 3600 * 1000; // 30 days
 
   Timer? _heartbeat;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _deviceListener;
   String? _uid;
+
+  /// Set by AuthProvider: called when THIS phone is removed by an admin.
+  /// The device doc disappears -> heartbeat/listener notice it and the
+  /// local Firebase session is ended (no zombie phone occupying a slot).
+  static void Function()? onRemoteSignOut;
+
+  void _remoteSignOut() {
+    final cb = onRemoteSignOut;
+    if (cb == null) return;
+    _heartbeat?.cancel();
+    _heartbeat = null;
+    _deviceListener?.cancel();
+    _deviceListener = null;
+    _uid = null;
+    cb();
+  }
 
   /// Stable per-install device id (survives updates, new on reinstall).
   Future<String> deviceId() async {
@@ -65,15 +82,16 @@ class DeviceSession {
       } catch (_) {}
 
       final docs = snap.docs;
-      final isMine = docs.any((d) => d.id == id);
-      final activeOthers = docs
+      // Count ALL active phones, including this one. Previously an
+      // already-registered device bypassed the limit entirely, so a 3rd
+      // phone could stay logged in forever by simply reopening the app.
+      final activeCount = docs
           .where((d) =>
-              d.id != id &&
-              (((d.data()['lastSeen'] as num?) ?? 0).toInt() > now - activeWindowMs))
+              (((d.data()['lastSeen'] as num?) ?? 0).toInt() >
+              now - activeWindowMs))
           .length;
-
-      if (!isMine && activeOthers >= maxDevices) {
-        return false; // Both slots are busy with RUNNING apps.
+      if (activeCount > maxDevices) {
+        return false; // Too many RUNNING apps (including this phone).
       }
 
       // Occupy the slot with a fresh heartbeat.
@@ -92,7 +110,7 @@ class DeviceSession {
         }
       }
 
-      startHeartbeat(uid);
+      await startHeartbeat(uid);
       return true;
     } catch (_) {
       // Offline / Firestore unreachable: allow working locally; the
@@ -101,14 +119,30 @@ class DeviceSession {
     }
   }
 
-  /// Keeps this phone's slot warm while the app is open.
-  void startHeartbeat(String uid) {
+  /// Keeps this phone's slot warm while the app is open, and watches its
+  /// own device doc: admin deletion signs this phone out immediately.
+  Future<void> startHeartbeat(String uid) async {
     _uid = uid;
     _heartbeat?.cancel();
+    _deviceListener?.cancel();
     _heartbeat = Timer.periodic(heartbeatEvery, (_) => beatNow());
+    try {
+      final id = await deviceId();
+      _deviceListener = FirebaseFirestore.instance
+          .doc('vendors/$uid/devices/$id')
+          .snapshots()
+          .listen(
+        (snap) {
+          if (!snap.exists) _remoteSignOut();
+        },
+        onError: (_) {}, // offline: the heartbeat retry handles it
+      );
+    } catch (_) {}
   }
 
-  /// One heartbeat write - safe to call on resume, retry, etc.
+  /// One heartbeat write. Uses update() (NOT set(merge:true)) so an admin
+  /// deleting the doc really removes this phone - a merged set would
+  /// silently recreate it on the next tick.
   Future<void> beatNow() async {
     final uid = _uid;
     if (uid == null) return;
@@ -116,8 +150,11 @@ class DeviceSession {
       final id = await deviceId();
       await FirebaseFirestore.instance
           .doc('vendors/$uid/devices/$id')
-          .set({'lastSeen': DateTime.now().millisecondsSinceEpoch},
-              SetOptions(merge: true));
+          .update({'lastSeen': DateTime.now().millisecondsSinceEpoch});
+    } on FirebaseException catch (e) {
+      // Doc removed by admin -> real remote sign-out. Other errors
+      // (offline / permission) keep the offline-first session alive.
+      if (e.code == 'not-found') _remoteSignOut();
     } catch (_) {}
   }
 
@@ -127,6 +164,8 @@ class DeviceSession {
   Future<void> signOutCleanup(String? uid) async {
     _heartbeat?.cancel();
     _heartbeat = null;
+    _deviceListener?.cancel();
+    _deviceListener = null;
     final u = uid ?? _uid;
     _uid = null;
     if (u == null) return;

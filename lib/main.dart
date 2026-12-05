@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'app_theme.dart';
+import 'data/app_check_service.dart';
 import 'data/crash_reporter.dart';
 import 'data/remote_config_service.dart';
 import 'data/update_service.dart';
@@ -59,6 +60,9 @@ class _OutletAppState extends State<OutletApp> {
     // Initializes Firebase AND wires Crashlytics error collection
     // (framework errors, zone errors, manual feature-tagged reports).
     final ok = await initCrashReporting();
+    // App Check runs in MONITORING mode until enforcement is enabled in
+    // the Firebase console. A failure here never blocks the app.
+    await AppCheckService.init();
     if (!ok) {
       // Bad / placeholder google-services.json: the app still opens and
       // shows a clear message on the login screen instead of crashing.
