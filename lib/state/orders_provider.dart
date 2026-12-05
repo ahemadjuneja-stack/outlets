@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
+import '../data/image_store.dart';
 import '../data/local_db.dart';
 import '../data/sync_service.dart';
 import '../models.dart';
@@ -77,20 +78,22 @@ class OrdersProvider extends ChangeNotifier {
       createdAt: now,
       updatedAt: now,
       dirty: true,
-      items: cartItems
-          .map((c) => OrderItem(
-                orderId: id,
-                productId: c.productId,
-                name: c.name,
-                rate: c.rate,
-                size: c.size,
-                variant: c.variant,
-                qty: c.qty,
-                photoPath: c.photoPath,
-                // No base64 copy: the file is the source of truth and
-                // sync loads it only when pushing this order.
-              ))
-          .toList(),
+      // Every line item gets its OWN photo file (copied from the cart
+      // row, which itself holds a private copy of the product photo).
+      // Editing the product, a remote photo update or a tombstone purge
+      // can never take the order history's photo with it.
+      items: await Future.wait(cartItems.map((c) async => OrderItem(
+            orderId: id,
+            productId: c.productId,
+            name: c.name,
+            rate: c.rate,
+            size: c.size,
+            variant: c.variant,
+            qty: c.qty,
+            photoPath: await ImageStore.copyRel(c.photoPath) ?? c.photoPath,
+            // No base64 copy: the file is the source of truth and
+            // sync loads it only when pushing this order.
+          ))),
     );
     await LocalDb.I.insertOrder(order);
     await reload();

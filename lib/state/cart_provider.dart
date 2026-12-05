@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../data/image_store.dart';
 import '../data/local_db.dart';
 import '../models.dart';
 
@@ -77,6 +78,10 @@ class CartProvider extends ChangeNotifier {
     if (existing != null && existing.dbId != null) {
       await LocalDb.I.updateCartQty(existing.dbId!, existing.qty + 1);
     } else {
+      // PRIVATE photo copy for this cart line: the product's file can be
+      // replaced by a remote update at any moment, and the cart photo
+      // (and later the order's photo) must not die with it.
+      item.photoPath = await ImageStore.copyRel(item.photoPath) ?? item.photoPath;
       await LocalDb.I.insertCartItem(item);
     }
     await reload();

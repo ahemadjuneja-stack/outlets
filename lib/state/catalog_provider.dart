@@ -13,6 +13,16 @@ class CatalogProvider extends ChangeNotifier {
   List<Subcategory> subcategories = [];
   List<Product> products = [];
 
+  /// Column filter for partial DB updates. The provider works with LEAN
+  /// objects (no photo_base64 - a 1000-product list must not pin ~100 MB
+  /// of base64 in memory). Writing such an object as a whole row used to
+  /// NULL the stored photo; partial updates can never touch the columns
+  /// that are not listed here.
+  Map<String, dynamic> _only(Map<String, dynamic> m, Set<String> keys) => {
+        for (final k in keys)
+          if (m.containsKey(k)) k: m[k],
+      };
+
   Future<void> reload() async {
     final db = LocalDb.I;
     categories = await db.activeCategories();
@@ -95,7 +105,8 @@ class CatalogProvider extends ChangeNotifier {
     c.name = name.trim();
     c.dirty = true;
     c.updatedAt = nowMs();
-    await LocalDb.I.upsertCategory(c);
+    await LocalDb.I.updateEntityColumns(
+        'categories', c.id, _only(c.toMap(), {'name', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
@@ -107,7 +118,12 @@ class CatalogProvider extends ChangeNotifier {
     c.photoBase64 = photoBase64;
     c.dirty = true;
     c.updatedAt = nowMs();
-    await LocalDb.I.upsertCategory(c);
+    // Explicit photo change: BOTH photo columns are written on purpose,
+    // everything else stays untouched in the DB row.
+    await LocalDb.I.updateEntityColumns(
+        'categories',
+        c.id,
+        _only(c.toMap(), {'photo_path', 'photo_base64', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
@@ -115,11 +131,16 @@ class CatalogProvider extends ChangeNotifier {
   Future<void> deleteCategory(Category c) async {
     // Children are not destroyed - they are hidden because the parent is
     // deleted, so restoring the category brings everything back.
-    await LocalDb.I.addTombstone('category', c.toMap(), c.name);
+    // The snapshot is the FULL row (photo_base64 included) so Recently
+    // Deleted can always bring the photo back.
+    final row = await LocalDb.I.fullRowOf('categories', c.id);
+    await LocalDb.I.addTombstone(
+        'category', row.isEmpty ? c.toMap() : row, c.name);
     c.deleted = true;
     c.dirty = true;
     c.updatedAt = nowMs();
-    await LocalDb.I.upsertCategory(c);
+    await LocalDb.I.updateEntityColumns(
+        'categories', c.id, _only(c.toMap(), {'deleted', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
@@ -149,7 +170,8 @@ class CatalogProvider extends ChangeNotifier {
     s.name = name.trim();
     s.dirty = true;
     s.updatedAt = nowMs();
-    await LocalDb.I.upsertSubcategory(s);
+    await LocalDb.I.updateEntityColumns(
+        'subcategories', s.id, _only(s.toMap(), {'name', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
@@ -161,17 +183,25 @@ class CatalogProvider extends ChangeNotifier {
     s.photoBase64 = photoBase64;
     s.dirty = true;
     s.updatedAt = nowMs();
-    await LocalDb.I.upsertSubcategory(s);
+    // Explicit photo change: BOTH photo columns are written on purpose,
+    // everything else stays untouched in the DB row.
+    await LocalDb.I.updateEntityColumns(
+        'subcategories',
+        s.id,
+        _only(s.toMap(), {'photo_path', 'photo_base64', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
 
   Future<void> deleteSubcategory(Subcategory s) async {
-    await LocalDb.I.addTombstone('subcategory', s.toMap(), s.name);
+    final row = await LocalDb.I.fullRowOf('subcategories', s.id);
+    await LocalDb.I.addTombstone(
+        'subcategory', row.isEmpty ? s.toMap() : row, s.name);
     s.deleted = true;
     s.dirty = true;
     s.updatedAt = nowMs();
-    await LocalDb.I.upsertSubcategory(s);
+    await LocalDb.I.updateEntityColumns(
+        'subcategories', s.id, _only(s.toMap(), {'deleted', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
@@ -221,7 +251,8 @@ class CatalogProvider extends ChangeNotifier {
     p.stockOut = out;
     p.dirty = true;
     p.updatedAt = nowMs();
-    await LocalDb.I.upsertProduct(p);
+    await LocalDb.I.updateEntityColumns(
+        'products', p.id, _only(p.toMap(), {'stock_out', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
@@ -246,7 +277,20 @@ class CatalogProvider extends ChangeNotifier {
         product.stockOutVariants.where(variants.contains).toList();
     product.dirty = true;
     product.updatedAt = nowMs();
-    await LocalDb.I.upsertProduct(product);
+    // Partial update: the lean `product` object has no photo_base64, so
+    // writing the whole row would wipe the stored photo.
+    await LocalDb.I.updateEntityColumns(
+        'products',
+        product.id,
+        _only(product.toMap(), {
+          'subcategory_id',
+          'name',
+          'rate',
+          'variants',
+          'variant_qty',
+          'stockout_variants',
+          'updated_at',
+        }));
     await reload();
     SyncService.I.schedule();
   }
@@ -266,7 +310,8 @@ class CatalogProvider extends ChangeNotifier {
     p.stockOutVariants = labels.toList();
     p.dirty = true;
     p.updatedAt = nowMs();
-    await LocalDb.I.upsertProduct(p);
+    await LocalDb.I.updateEntityColumns(
+        'products', p.id, _only(p.toMap(), {'stockout_variants', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
@@ -277,17 +322,24 @@ class CatalogProvider extends ChangeNotifier {
     p.photoBase64 = photoBase64;
     p.dirty = true;
     p.updatedAt = nowMs();
-    await LocalDb.I.upsertProduct(p);
+    // Explicit photo change: BOTH photo columns are written on purpose.
+    await LocalDb.I.updateEntityColumns(
+        'products',
+        p.id,
+        _only(p.toMap(), {'photo_path', 'photo_base64', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
 
   Future<void> deleteProduct(Product p) async {
-    await LocalDb.I.addTombstone('product', p.toMap(), p.name);
+    // FULL row snapshot so Recently Deleted keeps the photo.
+    final row = await LocalDb.I.fullRowOf('products', p.id);
+    await LocalDb.I.addTombstone('product', row.isEmpty ? p.toMap() : row, p.name);
     p.deleted = true;
     p.dirty = true;
     p.updatedAt = nowMs();
-    await LocalDb.I.upsertProduct(p);
+    await LocalDb.I.updateEntityColumns(
+        'products', p.id, _only(p.toMap(), {'deleted', 'updated_at'}));
     await reload();
     SyncService.I.schedule();
   }
