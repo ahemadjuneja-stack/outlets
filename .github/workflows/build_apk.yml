@@ -135,6 +135,19 @@ jobs:
       - name: Pub get
         run: flutter pub get
 
+      - name: Analyze
+        # Static-analysis gate BEFORE the release build: a broken or
+        # linter-red tree must fail here in seconds, not after a long
+        # Gradle build (and never inside a shipped release).
+        # --no-fatal-infos: the repo carries ~35 style infos; the gate
+        # is for WARNINGS and ERRORS, zero-tolerance.
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        # Unit tests (real sqlite3 via sqflite_common_ffi) run BEFORE the
+        # release build: a red test must never ship in a tagged release.
+        run: flutter test
+
       - name: Extract version
         id: ver
         run: |
