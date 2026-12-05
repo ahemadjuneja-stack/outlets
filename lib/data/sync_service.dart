@@ -179,6 +179,12 @@ class SyncService extends ChangeNotifier {
     return v is num ? v.toInt() : 0;
   }
 
+  /// True when the map carries a real photo payload.
+  bool _hasPhoto(Map<String, dynamic>? d) {
+    final b = d?['photoBase64'];
+    return b is String && b.isNotEmpty;
+  }
+
   /// Server-assigned sync cursor in milliseconds. Old documents written
   /// before syncedAt existed return 0 and are covered by the one-time
   /// full re-pull.
@@ -326,14 +332,25 @@ class SyncService extends ChangeNotifier {
         final outcome =
             await FirebaseFirestore.instance.runTransaction((tx) async {
           final remote = await tx.get(ref);
-          if (remote.exists && _remoteUpdatedAt(remote.data()) > localUpdated) {
-            return _WriteOutcome(remote: remote.data());
+          final remoteDoc = remote.data();
+          if (remote.exists && _remoteUpdatedAt(remoteDoc) > localUpdated) {
+            return _WriteOutcome(remote: remoteDoc);
+          }
+          // A push must NEVER erase the cloud photo with a null: when
+          // this row has no photo loaded (e.g. a legacy row whose file
+          // and base64 were lost) but the cloud already has one, the
+          // cloud copy is kept. Photos are only ever REPLACED with a
+          // real new photo, never removed by a null overwrite.
+          var out = remoteData;
+          if (!_hasPhoto(remoteData) && _hasPhoto(remoteDoc)) {
+            out = Map<String, dynamic>.from(remoteData)
+              ..['photoBase64'] = remoteDoc!['photoBase64'];
           }
           // syncedAt is assigned by the SERVER, never by this phone's
           // clock. That makes the pull cursor reliable even when a doc
           // was created days ago offline and uploaded late.
           tx.set(ref, {
-            ...remoteData,
+            ...out,
             'syncedAt': FieldValue.serverTimestamp(),
           });
           return const _WriteOutcome();
@@ -533,8 +550,14 @@ class SyncService extends ChangeNotifier {
     List<QueryDocumentSnapshot<Map<String, dynamic>>> remoteDocs,
   ) async {
     final idByKey = <String, String>{};
+    final photoByKey = <String, String>{};
     for (final d in remoteDocs) {
-      idByKey.putIfAbsent(_itemKey(d.data()), () => d.id);
+      final data = d.data();
+      idByKey.putIfAbsent(_itemKey(data), () => d.id);
+      final b = data['photoBase64'];
+      if (b is String && b.isNotEmpty) {
+        photoByKey.putIfAbsent(_itemKey(data), () => b);
+      }
     }
     final used = <String>{};
     final ops = <_ItemOp>[];
@@ -548,6 +571,9 @@ class SyncService extends ChangeNotifier {
         b64 = await ImageStore.base64OfRel(item.photoPath) ??
             await LocalDb.I.orderItemPhotoBase64(item.dbId!);
       }
+      // This phone lost the item's photo (legacy row): keep the cloud
+      // copy instead of overwriting it with a null.
+      b64 ??= photoByKey[_itemKey(plain)];
       plain['photoBase64'] = b64;
       final bytes = _opBytes(plain); // size BEFORE adding the sentinel
       final data = Map<String, dynamic>.from(plain)
