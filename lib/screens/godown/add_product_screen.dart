@@ -144,9 +144,6 @@ class _AddProductScreenState extends State<AddProductScreen> {
     });
   }
 
-  _PhotoDraft? get _current =>
-      _drafts.isEmpty ? null : _drafts[_index.clamp(0, _drafts.length - 1)];
-
   /// Auto product name: from the variant labels, or the subcategory + a
   /// running number. In a multi-photo batch each product gets its own
   /// number.

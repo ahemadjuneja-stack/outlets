@@ -17,8 +17,6 @@ import 'package:flutter/foundation.dart';
 class CrashReporter {
   CrashReporter._();
 
-  static bool _enabled = false;
-
   /// Wires Flutter + platform error streams into Crashlytics. Call once
   /// right after Firebase.initializeApp() succeeds.
   static void init() {
@@ -34,7 +32,6 @@ class CrashReporter {
           feature: _featureFrom(details), silent: details.silent);
     };
 
-    _enabled = true;
   }
 
   /// Best-effort feature name from a FlutterErrorDetails context.
@@ -117,7 +114,6 @@ Future<bool> initCrashReporting() async {
   } catch (e) {
     // Bad / placeholder google-services.json: keep the app alive; the
     // login screen will explain the problem.
-    CrashReporter._enabled = false;
     return false;
   }
   try {

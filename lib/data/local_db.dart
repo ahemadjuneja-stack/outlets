@@ -66,23 +66,13 @@ class LocalDb {
       path,
       version: 4,
       onUpgrade: (db, oldVersion, newVersion) async {
-        if (oldVersion < 4) {
-          // v4: photo integrity repair. Sync bugs used to leave rows with
-          // a base64 but no file, or a file but no base64 (and a cloud
-          // copy that may have been overwritten with null). Rebuild the
-          // missing half and re-push rows whose cloud photo is at risk.
-          await _repairPhotoIntegrity(db);
-        }
-        if (oldVersion < 3) {
-          // v3: cart / order line items keep the photo as a FILE path,
-          // so list queries no longer haul base64 into memory.
-          for (final t in ['cart_items', 'order_items']) {
-            final cols = await db.rawQuery('PRAGMA table_info($t)');
-            if (!cols.any((c) => c['name'] == 'photo_path')) {
-              await db.execute('ALTER TABLE $t ADD COLUMN photo_path TEXT');
-            }
-          }
-        }
+        // ORDER MATTERS: schema migrations FIRST, the photo repair LAST.
+        // A v1.0.26-build30 database is at user_version 2 where
+        // cart_items / order_items have NO photo_path column yet. The
+        // repair reads those columns, so running it before the v2/v3
+        // migrations threw "no such column" and openDatabase failed -
+        // the app could not open its own data at all. v2 and v3 must
+        // finish building the schema before the repair walks it.
         if (oldVersion < 2) {
           // v2: per-variant default quantity, per-variant out-of-stock
           // labels and the order customer note.
@@ -100,6 +90,28 @@ class LocalDb {
           if (!ordCols.any((c) => c['name'] == 'note')) {
             await db.execute("ALTER TABLE orders ADD COLUMN note TEXT DEFAULT ''");
           }
+        }
+        if (oldVersion < 3) {
+          // v3: cart / order line items keep the photo as a FILE path,
+          // so list queries no longer haul base64 into memory.
+          for (final t in ['cart_items', 'order_items']) {
+            final cols = await db.rawQuery('PRAGMA table_info($t)');
+            if (!cols.any((c) => c['name'] == 'photo_path')) {
+              await db.execute('ALTER TABLE $t ADD COLUMN photo_path TEXT');
+            }
+          }
+        }
+        if (oldVersion < 4) {
+          // v4: photo integrity repair. Sync bugs used to leave rows with
+          // a base64 but no file, or a file but no base64 (and a cloud
+          // copy that may have been overwritten with null). Rebuild the
+          // missing half and re-push rows whose cloud photo is at risk.
+          // Best-effort by design: a repair failure must never stop the
+          // schema upgrade - the database still opens and the damaged
+          // rows can be repaired again later via repairPhotoIntegrity().
+          try {
+            await _repairPhotoIntegrity(db);
+          } catch (_) {}
         }
       },
       onCreate: (db, v) async {
@@ -349,7 +361,15 @@ class LocalDb {
   Future<void> updateCartQty(int id, int qty) async {
     final db = await database;
     if (qty < 1) {
+      // qty 0 removes the row - its private photo file would be orphaned
+      // (cart lines own their own copy since v3). Delete the file only
+      // when nothing else references it.
+      final old = await db.query('cart_items',
+          columns: ['photo_path'], where: 'id = ?', whereArgs: [id], limit: 1);
       await db.delete('cart_items', where: 'id = ?', whereArgs: [id]);
+      if (old.isNotEmpty) {
+        await _deletePhotoIfUnreferenced(db, old.first['photo_path'] as String?);
+      }
     } else {
       await db.update('cart_items', {'qty': qty}, where: 'id = ?', whereArgs: [id]);
     }
@@ -357,12 +377,26 @@ class LocalDb {
 
   Future<void> deleteCartItem(int id) async {
     final db = await database;
+    final old = await db.query('cart_items',
+        columns: ['photo_path'], where: 'id = ?', whereArgs: [id], limit: 1);
     await db.delete('cart_items', where: 'id = ?', whereArgs: [id]);
+    if (old.isNotEmpty) {
+      await _deletePhotoIfUnreferenced(db, old.first['photo_path'] as String?);
+    }
   }
 
   Future<void> clearCart() async {
     final db = await database;
+    // Collect the files BEFORE the rows are gone, then drop the ones no
+    // other row (another cart line, an order item, a catalog row) needs.
+    final paths = (await db.query('cart_items', columns: ['photo_path']))
+        .map((r) => r['photo_path'] as String?)
+        .where((pp) => pp != null && pp.isNotEmpty)
+        .toList();
     await db.delete('cart_items');
+    for (final rel in paths) {
+      await _deletePhotoIfUnreferenced(db, rel);
+    }
   }
 
   // ------------------------------------------------------------------
@@ -424,6 +458,15 @@ class LocalDb {
   /// sync loop used to push exactly such truncated orders).
   Future<void> insertOrder(Order o) async {
     final db = await database;
+    // The collision wipe below replaces the previous line items - collect
+    // their photo files so none is orphaned. Files are deleted only AFTER
+    // the transaction commits, and only when still unreferenced (the new
+    // items may legitimately reuse the same paths).
+    final stalePaths = (await db.query('order_items',
+            columns: ['photo_path'], where: 'order_id = ?', whereArgs: [o.id]))
+        .map((r) => r['photo_path'] as String?)
+        .where((pp) => pp != null && pp.isNotEmpty)
+        .toList();
     await db.transaction((txn) async {
       // Collision safety: wipe any stale rows with this id first.
       await txn.delete('order_items', where: 'order_id = ?', whereArgs: [o.id]);
@@ -432,6 +475,9 @@ class LocalDb {
         await txn.insert('order_items', it.toMap());
       }
     });
+    for (final rel in stalePaths) {
+      await _deletePhotoIfUnreferenced(db, rel);
+    }
   }
 
   Future<void> updateOrderStatus(String id, String status) async {
@@ -480,9 +526,12 @@ class LocalDb {
 
   /// Removes one item from an order (e.g. it is out of stock) and keeps
   /// the order totals + item count consistent. The order is marked dirty so
-  /// the change syncs to every device of the vendor.
+  /// the change syncs to every device of the vendor. The removed item's
+  /// private photo file is cleaned up when nothing references it anymore.
   Future<void> deleteOrderItem(String orderId, int itemId) async {
     final db = await database;
+    final old = await db.query('order_items',
+        columns: ['photo_path'], where: 'id = ?', whereArgs: [itemId], limit: 1);
     await db.transaction((txn) async {
       await txn.delete('order_items', where: 'id = ?', whereArgs: [itemId]);
       final remaining =
@@ -498,11 +547,16 @@ class LocalDb {
         whereArgs: [orderId],
       );
     });
+    if (old.isNotEmpty) {
+      await _deletePhotoIfUnreferenced(db, old.first['photo_path'] as String?);
+    }
   }
 
   /// Order history is retained for 1 month: older orders (and their item
   /// snapshots) are dropped so the phone never fills up. Product deletion
   /// never touches order items, so history stays complete until this purge.
+  /// The purged line items' private photo files are collected before the
+  /// transaction and cleaned up afterwards (still reference-guarded).
   Future<void> purgeOldOrders() async {
     final db = await database;
     final cutoff = nowMs() - 31 * 24 * 3600 * 1000;
@@ -511,12 +565,22 @@ class LocalDb {
     // if its createdAt is a month old; deleting it would lose an order.
     const purgeWhere = 'created_at < ? AND dirty = 0 AND status != ?';
     final args = [cutoff, 'new'];
+    final purgedPaths = (await db.rawQuery(
+            'SELECT oi.photo_path AS pp FROM order_items oi '
+            'WHERE oi.order_id IN (SELECT id FROM orders WHERE $purgeWhere)',
+            args))
+        .map((r) => r['pp'] as String?)
+        .where((pp) => pp != null && pp.isNotEmpty)
+        .toList();
     await db.transaction((txn) async {
       await txn.delete('order_items',
           where: 'order_id IN (SELECT id FROM orders WHERE $purgeWhere)',
           whereArgs: args);
       await txn.delete('orders', where: purgeWhere, whereArgs: args);
     });
+    for (final rel in purgedPaths) {
+      await _deletePhotoIfUnreferenced(db, rel);
+    }
   }
 
   Future<bool> clearOrderDirty(String id, int expectedUpdatedAt) async {
@@ -544,6 +608,16 @@ class LocalDb {
       if (localUpdated >= remoteUpdated || localDirty) return false;
     }
     final data = Map<String, dynamic>.from(orderRow)..['dirty'] = 0;
+    // The remote copy replaces the local item history - collect the old
+    // line items' photo files first so none is orphaned. Files are only
+    // deleted AFTER the transaction commits and only when still
+    // unreferenced (a kept/legacy row may share the same file).
+    final oldItemPaths = (await db.query('order_items',
+            columns: ['photo_path'], where: 'order_id = ?', whereArgs: [id]))
+        .map((r) => r['photo_path'] as String?)
+        .where((pp) => pp != null && pp.isNotEmpty)
+        .toList();
+    var itemsReplaced = false;
     // Replace the order row and its item history in ONE transaction, so
     // a crash mid-apply can never destroy the local order history.
     await db.transaction((txn) async {
@@ -561,6 +635,7 @@ class LocalDb {
       if (itemRows.isEmpty && localItems.isNotEmpty && remoteCount > 0) {
         return; // keep the local item snapshots
       }
+      itemsReplaced = true;
       await txn.delete('order_items', where: 'order_id = ?', whereArgs: [id]);
       for (final it in itemRows) {
         final row = Map<String, dynamic>.from(it)..['order_id'] = id;
@@ -580,6 +655,11 @@ class LocalDb {
         await txn.insert('order_items', row);
       }
     });
+    if (itemsReplaced) {
+      for (final rel in oldItemPaths) {
+        await _deletePhotoIfUnreferenced(db, rel);
+      }
+    }
     return true;
   }
 
@@ -609,7 +689,22 @@ class LocalDb {
     if (rows.isNotEmpty) {
       final local = rows.first;
       final localUpdated = (local['updated_at'] as int? ?? 0);
-      if (localUpdated >= remoteUpdated) return;
+      if (localUpdated > remoteUpdated) return;
+      if (localUpdated == remoteUpdated) {
+        // SAME edit generation: the row fields are identical - but the
+        // PHOTO can still differ. A repaired device re-pushes its healed
+        // photo without bumping updated_at, so the vendor's other phones
+        // receive it here. Adopt ONLY the photo columns, and only when
+        // the local photo is actually broken (no file, nothing to show):
+        // a healthy local photo is never touched, and every non-photo
+        // field (name, rate, stock, ...) stays exactly as it is - so no
+        // local edit of this generation can be overwritten either.
+        final healed = await _healPhotoFromSameGeneration(data, local);
+        if (healed != null) {
+          await db.update(table, healed, where: 'id = ?', whereArgs: [id]);
+        }
+        return;
+      }
 
       final remoteDeleted = (data['deleted'] as int? ?? 0) == 1;
       final localDeleted = (local['deleted'] as int? ?? 0) == 1;
@@ -686,11 +781,52 @@ class LocalDb {
     return null;
   }
 
-  /// Deletes a retired photo file only when no cart/order line still
-  /// references it (legacy rows used to share the product's file).
+  /// Same-generation photo heal (repair propagation). The remote doc has
+  /// the SAME updated_at as the local row - the row fields are identical,
+  /// only the photo payload can differ (a repaired device re-pushed its
+  /// healed photo without bumping updated_at). Returns ONLY the photo
+  /// columns to write, or null when there is nothing to heal:
+  /// - the remote carries no photo, or
+  /// - the local photo is healthy (file exists).
+  /// A row that still shows its photo is never touched, and because only
+  /// photo_path / photo_base64 are returned, NO other field of the local
+  /// row can change.
+  Future<Map<String, dynamic>?> _healPhotoFromSameGeneration(
+      Map<String, dynamic> remote, Map<String, dynamic> local) async {
+    final remoteB64 = remote['photo_base64'] as String?;
+    if (remoteB64 == null || remoteB64.isEmpty) return null;
+
+    final localPath = local['photo_path'] as String?;
+    final localFileOk = localPath != null &&
+        localPath.isNotEmpty &&
+        File(ImageStore.absPathOf(localPath)).existsSync();
+    if (localFileOk) return null; // healthy local photo - keep it
+
+    // The local photo is gone or unrenderable: materialise the remote
+    // (repaired) photo as this device's own private file.
+    final rel = await ImageStore.saveFromBase64(remoteB64);
+    if (rel == null) return null; // decode failed - keep local state
+    final healed = <String, dynamic>{
+      'photo_path': rel,
+      'photo_base64': (local['photo_base64'] as String?) ?? remoteB64,
+    };
+    return healed;
+  }
+
+  /// Deletes a retired photo file only when NO row anywhere still
+  /// references it: cart/order lines (legacy rows used to share the
+  /// product's file) AND the catalog rows themselves - a tombstone purge
+  /// must never delete the live file of a product that still points at
+  /// the same path.
   Future<void> _deletePhotoIfUnreferenced(Database db, String? rel) async {
     if (rel == null || rel.isEmpty) return;
-    for (final t in ['cart_items', 'order_items']) {
+    for (final t in [
+      'categories',
+      'subcategories',
+      'products',
+      'cart_items',
+      'order_items',
+    ]) {
       final c = Sqflite.firstIntValue(
           await db.rawQuery('SELECT COUNT(*) FROM $t WHERE photo_path = ?', [rel]));
       if ((c ?? 0) > 0) return; // still in use - keep the file
@@ -742,66 +878,105 @@ class LocalDb {
   ///   -> refill base64 from the file. Catalog rows additionally get
   ///   dirty=1 so they are re-pushed: their cloud photo may have been
   ///   overwritten with null by the old pusher.
+  ///
+  /// Memory: a catalog can hold 1000 photos x ~900 KB of base64, so
+  /// NO query here ever selects photo_base64 for more than ONE row at a
+  /// time - the id scan selects only id (+ photo_path), and each row's
+  /// base64 is fetched alone, only when that row actually needs it.
+  ///
+  /// Isolation: every table pass is schema-guarded (PRAGMA) and every
+  /// row is wrapped in its own try/catch - one corrupt row (or one
+  /// unexpected schema) skips itself and never aborts the migration.
+  ///
   /// Idempotent: safe to run again any time.
   Future<void> repairPhotoIntegrity() async {
     final db = await database;
     await _repairPhotoIntegrity(db);
   }
 
+  static const List<String> _photoTables = [
+    'categories',
+    'subcategories',
+    'products',
+    'cart_items',
+    'order_items',
+  ];
+
   Future<void> _repairPhotoIntegrity(Database db) async {
-    // Pass 1: base64 exists but the file does not -> recreate the file.
-    for (final t in [
-      'categories',
-      'subcategories',
-      'products',
-      'cart_items',
-      'order_items',
-    ]) {
-      final rows = await db.rawQuery(
-          "SELECT id, photo_path, photo_base64 FROM $t "
-          "WHERE photo_base64 IS NOT NULL AND photo_base64 != ''");
-      for (final r in rows) {
-        final path = r['photo_path'] as String?;
-        final b64 = r['photo_base64'] as String;
-        final fileOk =
-            path != null && path.isNotEmpty && File(ImageStore.absPathOf(path)).existsSync();
-        if (fileOk) continue;
-        try {
-          final rel = await ImageStore.saveFromBase64(b64);
-          if (rel != null) {
-            await db.update(t, {'photo_path': rel},
-                where: 'id = ?', whereArgs: [r['id']]);
-          }
-        } catch (_) {}
+    for (final t in _photoTables) {
+      try {
+        await _repairTablePhotos(db, t);
+      } catch (_) {
+        // One unreadable table (unexpected schema, locked file) must not
+        // abort the repair of the others.
       }
     }
+  }
 
-    // Pass 2: file exists but base64 is null -> refill base64 from the
-    // file. Catalog rows are also marked dirty for a one-time re-push
-    // (the cloud copy of exactly these rows may have been nulled).
-    for (final t in [
-      'categories',
-      'subcategories',
-      'products',
-      'cart_items',
-      'order_items',
-    ]) {
-      final rows = await db.rawQuery(
-          "SELECT id, photo_path FROM $t "
-          "WHERE photo_path IS NOT NULL AND photo_path != '' "
-          "AND (photo_base64 IS NULL OR photo_base64 = '')");
-      final isCatalog = _entityTables.contains(t);
-      for (final r in rows) {
-        final path = r['photo_path'] as String;
-        try {
-          if (!File(ImageStore.absPathOf(path)).existsSync()) continue;
-          final b64 = await ImageStore.base64OfRel(path);
-          if (b64 == null || b64.isEmpty) continue;
-          final v = <String, dynamic>{'photo_base64': b64};
+  Future<void> _repairTablePhotos(Database db, String t) async {
+    final cols = (await db.rawQuery('PRAGMA table_info($t)'))
+        .map((c) => c['name'] as String)
+        .toSet();
+    if (!cols.contains('photo_base64')) return;
+    // cart_items / order_items gain photo_path only in v3 - a database
+    // mid-upgrade (or an exotic old build) may not have it at all.
+    final hasPathCol = cols.contains('photo_path');
+    final isCatalog = _entityTables.contains(t);
+
+    // Pass 1: base64 exists but the file does not -> recreate the file.
+    // The scan below selects ids WITHOUT base64; each row's payload is
+    // loaded alone, only when the file is actually missing. Catalog rows
+    // are marked dirty for a one-time re-push: their cloud photo may
+    // have been overwritten with null by the old pusher, and the repaired
+    // photo must reach the vendor's other phones.
+    final rows = await db.rawQuery(
+        "SELECT id${hasPathCol ? ', photo_path' : ''} FROM $t "
+        "WHERE photo_base64 IS NOT NULL AND photo_base64 != ''");
+    for (final r in rows) {
+      try {
+        final path = hasPathCol ? (r['photo_path'] as String?) : null;
+        final fileOk = path != null &&
+            path.isNotEmpty &&
+            File(ImageStore.absPathOf(path)).existsSync();
+        if (fileOk) continue;
+        // ONE row's base64, only now - never the whole table at once.
+        final one = await db.query(t,
+            columns: ['photo_base64'],
+            where: 'id = ?',
+            whereArgs: [r['id']],
+            limit: 1);
+        final b64 =
+            one.isEmpty ? null : (one.first['photo_base64'] as String?);
+        if (b64 == null || b64.isEmpty) continue;
+        final rel = await ImageStore.saveFromBase64(b64);
+        if (rel != null) {
+          final v = <String, dynamic>{'photo_path': rel};
           if (isCatalog) v['dirty'] = 1; // re-push: cloud photo at risk
           await db.update(t, v, where: 'id = ?', whereArgs: [r['id']]);
-        } catch (_) {}
-      }
+        }
+      } catch (_) {} // a single bad row never fails the migration
+    }
+
+    if (!hasPathCol) return;
+
+    // Pass 2: file exists but base64 is null -> refill base64 from the
+    // file (one row at a time). Catalog rows are also marked dirty for a
+    // one-time re-push (the cloud copy of exactly these rows may have
+    // been nulled).
+    final rows2 = await db.rawQuery(
+        "SELECT id, photo_path FROM $t "
+        "WHERE photo_path IS NOT NULL AND photo_path != '' "
+        "AND (photo_base64 IS NULL OR photo_base64 = '')");
+    for (final r in rows2) {
+      try {
+        final path = r['photo_path'] as String;
+        if (!File(ImageStore.absPathOf(path)).existsSync()) continue;
+        final b64 = await ImageStore.base64OfRel(path);
+        if (b64 == null || b64.isEmpty) continue;
+        final v = <String, dynamic>{'photo_base64': b64};
+        if (isCatalog) v['dirty'] = 1; // re-push: cloud photo at risk
+        await db.update(t, v, where: 'id = ?', whereArgs: [r['id']]);
+      } catch (_) {} // a single bad row never fails the migration
     }
   }
 
