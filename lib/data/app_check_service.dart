@@ -1,37 +1,37 @@
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 
+import '../config/build_config.dart';
 import 'crash_reporter.dart';
 
 /// Firebase App Check activation.
 ///
-/// IMPORTANT - which provider works for a SIDELOADED APK:
-/// Play Integrity (the default on Android) requires the app to be
-/// installed from Google Play. This app is shipped as a standalone APK,
-/// so Play Integrity will NOT attest it. The supported provider for apps
-/// outside Google Play is a CUSTOM provider: your own attestation endpoint
-/// mints App Check tokens with the Firebase Admin SDK. The Flutter plugin
-/// does not expose a custom provider API, so it is wired here through a
-/// small native method channel (`app_check_custom/activate`) that your
-/// Android project implements with the Firebase App Check Android SDK.
+/// Policy (see docs/SECURITY_HARDENING.md):
+/// - STORE build (`--dart-define=STORE_BUILD=true`, Play flavor):
+///   Play Integrity provider - apps installed from Play attest fine.
+/// - Debug builds / testers: debug provider (register each tester device's
+///   debug token in Console -> App Check -> Manage debug tokens).
+/// - Sideloaded GitHub-flavor release builds: App Check stays INACTIVE.
 ///
-/// Build with:
-///   --dart-define=APP_CHECK_PROVIDER=custom      (sideloaded release)
-///   --dart-define=APP_CHECK_PROVIDER=debug       (testers / local)
-///   --dart-define=APP_CHECK_PROVIDER=playIntegrity (Play builds only)
+/// Why inactive for sideloaded builds: Play Integrity only attests
+/// Play-installed apps. The only provider that could attest a sideloaded
+/// APK is a CUSTOM provider, and its implementation does not exist yet:
+/// the Dart plugin exposes no custom-provider API, so it would need a
+/// Kotlin-side AppCheckProvider/AppCheckProviderFactory plus your own
+/// HTTPS attestation endpoint that mints tokens with the Firebase Admin
+/// SDK (`appCheck().createToken(...)`). Until that native + backend work
+/// is done, sideloaded builds run WITHOUT App Check.
 ///
-/// Enforcement is NEVER switched on from this code. Keep enforcement OFF
-/// in the Firebase console first, watch App Check metrics for a few days,
-/// register debug-provider tokens for testers, then enable enforcement
-/// per service (Firestore first, then Auth / Functions / Storage).
+/// THEREFORE: **App Check enforcement must stay OFF in the Firebase
+/// console.** Switching enforcement on would 403 every request from every
+/// sideloaded vendor. Local-first design keeps the app usable offline, but
+/// cloud sync would stall for those phones.
 class AppCheckService {
   AppCheckService._();
 
-  static const MethodChannel _custom = MethodChannel('app_check_custom');
   static const String _providerFromEnv = String.fromEnvironment(
     'APP_CHECK_PROVIDER',
-    defaultValue: 'playIntegrity',
+    defaultValue: '',
   );
 
   static bool _activated = false;
@@ -44,20 +44,23 @@ class AppCheckService {
         await FirebaseAppCheck.instance.activate(
           androidProvider: AndroidProvider.debug,
         );
+        await FirebaseAppCheck.instance.setTokenAutoRefreshEnabled(true);
         CrashReporter.log('app check: debug provider');
-      } else if (_providerFromEnv == 'custom') {
-        // Custom provider is native (see comment above). If the channel
-        // is missing, App Check simply stays inactive - enforcement must
-        // still be OFF in the console until this succeeds on real phones.
-        await _custom.invokeMethod<void>('activate');
-        CrashReporter.log('app check: custom provider');
-      } else {
+        return;
+      }
+      if (BuildConfig.storeBuild || _providerFromEnv == 'playIntegrity') {
         await FirebaseAppCheck.instance.activate(
           androidProvider: AndroidProvider.playIntegrity,
         );
+        await FirebaseAppCheck.instance.setTokenAutoRefreshEnabled(true);
         CrashReporter.log('app check: play integrity provider');
+        return;
       }
-      await FirebaseAppCheck.instance.setTokenAutoRefreshEnabled(true);
+      // Sideloaded release (github flavor): no native custom provider
+      // exists, so this build runs with App Check inactive. Console
+      // enforcement must stay OFF - see docs/SECURITY_HARDENING.md.
+      CrashReporter.log(
+          'app check: inactive (sideloaded build; keep console enforcement OFF)');
     } catch (e, s) {
       // Offline-first: App Check failure must never block app startup or
       // local work. Enforcement off in console => requests still succeed.
