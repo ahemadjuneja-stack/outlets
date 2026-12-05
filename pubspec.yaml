@@ -4,7 +4,7 @@ publish_to: "none"
 # Build 3000 (not 30): old --split-per-abi arm64 builds had versionCode
 # 2000+30 = 2030. A plain build now emits exactly this number, so it is
 # strictly higher and the in-app OTA gate finally appears for those users.
-version: 1.0.27+3001
+version: 1.0.28+3002
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -65,6 +65,9 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  # Host (VM) SQLite for the database integrity tests - no emulator
+  # needed; LocalDb runs against a real sqlite3 file via sqflite ffi.
+  sqflite_common_ffi: ^2.3.0
 
 dependency_overrides:
   # image 4.11.0 calls ZLibDecoder.decodeLazy (a Dart 3.10 API) while its

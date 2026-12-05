@@ -41,6 +41,18 @@ class ImageStore {
     return p.join(_docsPath, relPath);
   }
 
+  /// Tests / tools only: use this directory as the storage root instead
+  /// of the platform documents directory, so unit tests never touch
+  /// path-provider (which has no platform channel on the host).
+  static Future<void> useRootForTest(String rootPath) async {
+    _docsPath = rootPath;
+    final images = Directory(p.join(_docsPath, 'images'));
+    if (!await images.exists()) {
+      await images.create(recursive: true);
+    }
+    _ready = true;
+  }
+
   static String _newName(String ext) {
     final r = Random();
     return 'img_${DateTime.now().millisecondsSinceEpoch}_${r.nextInt(0x7FFFFFFF)}$ext';
@@ -155,6 +167,26 @@ class ImageStore {
       final name = 'sync_${_newName('.jpg')}';
       final f = File(p.join(_docsPath, 'images', name));
       await f.writeAsBytes(bytes, flush: true);
+      return 'images/$name';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Private COPY of an already-stored photo file (new name, new bytes on
+  /// disk). Cart and order line items must own their photo file: the
+  /// product's file can be replaced by a remote update or cleaned up with
+  /// a tombstone purge, and the order history must survive all of that.
+  /// Returns the new relative path, or null when the source is missing.
+  static Future<String?> copyRel(String? rel) async {
+    if (rel == null || rel.isEmpty) return null;
+    await init();
+    try {
+      final src = File(absPathOf(rel));
+      if (!await src.exists()) return null;
+      final name = 'item_${_newName('.jpg')}';
+      final dst = File(p.join(_docsPath, 'images', name));
+      await src.copy(dst.path);
       return 'images/$name';
     } catch (_) {
       return null;
