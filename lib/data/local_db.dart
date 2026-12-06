@@ -50,6 +50,24 @@ class LocalDb {
     return _db!;
   }
 
+  /// Tests only: database FILE PATH override. `flutter test` runs the
+  /// test FILES in parallel isolates, and all of them used to open the
+  /// SAME `outlet_v1.db` inside the shared working directory: one
+  /// file's setUp/tearDown deleted the database another file was
+  /// still holding open, and sqlite3 failed with
+  /// "attempt to write a readonly database (1032)". Each test file
+  /// points this at a database inside its own private temp directory
+  /// instead. Production never sets it: null = the normal
+  /// databases-directory path below.
+  static String? databasePathForTest;
+
+  /// Tests only: open [path] (a private temp file) from now on and
+  /// forget any cached handle. Call this again to switch files.
+  Future<void> useDatabaseFileForTest(String path) async {
+    databasePathForTest = path;
+    await resetForTest();
+  }
+
   /// Tests only: close and forget the cached handle so the next access
   /// opens a fresh database file.
   Future<void> resetForTest() async {
@@ -62,7 +80,11 @@ class LocalDb {
 
   Future<Database> _open() async {
     await ImageStore.init();
-    final path = p.join(await getDatabasesPath(), 'outlet_v1.db');
+    // The override makes parallel `flutter test` isolates use one
+    // private database per test FILE; production keeps the shared
+    // databases-directory path untouched.
+    final path = databasePathForTest ??
+        p.join(await getDatabasesPath(), 'outlet_v1.db');
     return openDatabase(
       path,
       version: 4,

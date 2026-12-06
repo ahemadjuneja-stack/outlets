@@ -7,7 +7,7 @@ import 'package:outlet/data/image_store.dart';
 import 'package:outlet/data/local_db.dart';
 import 'package:outlet/models.dart';
 import 'package:path/path.dart' as p;
-import 'package:sqflite/sqflite.dart' show getDatabasesPath, Sqflite;
+import 'package:sqflite/sqflite.dart' show Sqflite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Photo integrity tests for the local-first sync stack. These cover the
@@ -45,9 +45,12 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('outlet_photos_');
     await ImageStore.useRootForTest(root.path);
-    await LocalDb.I.resetForTest();
+    // Private database file for THIS test file only: parallel test
+    // isolates must never share or delete each other's database.
+    await LocalDb.I
+        .useDatabaseFileForTest(p.join(root.path, 'outlet_v1.db'));
     try {
-      await databaseFactory.deleteDatabase('outlet_v1.db');
+      await databaseFactory.deleteDatabase(LocalDb.databasePathForTest!);
     } catch (_) {}
   });
 
@@ -264,7 +267,7 @@ void main() {
     // shipped: cart_items / order_items hold photo_base64 but have NO
     // photo_path column yet. Any real phone that installed that build has
     // exactly this database on disk today.
-    final dbPath = p.join(await getDatabasesPath(), 'outlet_v1.db');
+    final dbPath = LocalDb.databasePathForTest!;
     await LocalDb.I.resetForTest();
     try {
       await databaseFactory.deleteDatabase(dbPath);
@@ -554,8 +557,7 @@ void main() {
     // the original pull.
     await LocalDb.I.resetForTest();
     try {
-      await databaseFactory
-          .deleteDatabase(p.join(await getDatabasesPath(), 'outlet_v1.db'));
+      await databaseFactory.deleteDatabase(LocalDb.databasePathForTest!);
     } catch (_) {}
     final rootB = await Directory.systemTemp.createTemp('outlet_photos_b_');
     await ImageStore.useRootForTest(rootB.path);

@@ -5,6 +5,7 @@ import 'package:outlet/data/image_store.dart';
 import 'package:outlet/data/local_db.dart';
 import 'package:outlet/data/order_merge.dart';
 import 'package:outlet/models.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Conflict rule for a DIRTY local order vs a NEWER remote copy
@@ -23,9 +24,12 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('outlet_merge_');
     await ImageStore.useRootForTest(root.path);
-    await LocalDb.I.resetForTest();
+    // Private database file for THIS test file only: parallel test
+    // isolates must never share or delete each other's database.
+    await LocalDb.I
+        .useDatabaseFileForTest(p.join(root.path, 'outlet_v1.db'));
     try {
-      await databaseFactory.deleteDatabase('outlet_v1.db');
+      await databaseFactory.deleteDatabase(LocalDb.databasePathForTest!);
     } catch (_) {}
   });
 
