@@ -553,7 +553,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     return [for (final g in groups.values) _itemCard(g)];
   }
 
-  /// All variant labels of a product (sizes + variants merged, unique).\n  List<String> _labelsOfProduct(Product? p) {
+  /// All variant labels of a product (sizes + variants merged, unique).
+  List<String> _labelsOfProduct(Product? p) {
     if (p == null) return const [];
     final seen = <String>{};
     final labels = <String>[];
@@ -920,7 +921,7 @@ class _OrderImageViewerState extends State<_OrderImageViewer> {
                         child: ZoomablePhoto(
                           controller: controller,
                           onLockChanged: i == _index
-                              ? (locked) => {
+                              ? (locked) {
                                   if (mounted && _viewerLocked != locked) {
                                     setState(() => _viewerLocked = locked);
                                   }
