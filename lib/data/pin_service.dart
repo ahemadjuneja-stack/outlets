@@ -21,6 +21,32 @@ class PinService extends ChangeNotifier {
   static const int _iterations = 60000;
   static const int _version = 1;
 
+  // ---- Wrong-PIN lockout --------------------------------------------
+  /// How many wrong PINs are allowed before the wait kicks in.
+  static const int maxWrongAttempts = 5;
+
+  /// The FIRST lockout wait. Every further lockout doubles it.
+  static const Duration baseLockout = Duration(seconds: 30);
+
+  /// Ceiling for the doubling so a long-forgotten PIN cannot lock a
+  /// vendor out for hours.
+  static const Duration maxLockout = Duration(minutes: 15);
+
+  /// Persisted so a lockout survives an app restart (killing the app
+  /// must not reset the counter - that would defeat the whole lockout).
+  static const String _attemptsKey = 'pin_failed_attempts';
+  static const String _lockoutUntilKey = 'pin_lockout_until';
+  static const String _lockoutCountKey = 'pin_lockout_count';
+
+  /// Injectable clock so the lockout growth is testable without real
+  /// waiting. Production code must always read the time through this.
+  @visibleForTesting
+  static DateTime Function() clock = DateTime.now;
+
+  int _failedAttempts = 0;
+  DateTime? _lockoutUntil;
+  int _lockoutCount = 0;
+
   bool _hasPin = false;
   bool get hasPin => _hasPin;
 
@@ -28,13 +54,32 @@ class PinService extends ChangeNotifier {
   bool _unlocked = false;
   bool get isUnlocked => _unlocked;
 
+  /// True while the wrong-PIN lockout is still running.
+  bool get isLockedOut => lockoutRemaining != null;
+
+  /// How much longer this lockout still runs (null = not locked out).
+  Duration? get lockoutRemaining {
+    final until = _lockoutUntil;
+    if (until == null) return null;
+    final remaining = until.difference(clock());
+    return remaining.isNegative ? null : remaining;
+  }
+
   /// Loaded once at startup so gates can decide synchronously.
   Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       _hasPin = (prefs.getString(_key) ?? '').isNotEmpty;
+      _failedAttempts = prefs.getInt(_attemptsKey) ?? 0;
+      _lockoutCount = prefs.getInt(_lockoutCountKey) ?? 0;
+      final until = prefs.getInt(_lockoutUntilKey) ?? 0;
+      _lockoutUntil =
+          until > 0 ? DateTime.fromMillisecondsSinceEpoch(until) : null;
     } catch (_) {
       _hasPin = false;
+      _failedAttempts = 0;
+      _lockoutCount = 0;
+      _lockoutUntil = null;
     }
   }
 
@@ -61,6 +106,9 @@ class PinService extends ChangeNotifier {
 
   Future<bool> verify(String pin) async {
     if (!isValidPin(pin)) return false;
+    // Locked out? Even the CORRECT PIN is refused until the wait is
+    // over - otherwise the lockout would be a free brute-force oracle.
+    if (isLockedOut) return false;
     try {
       final prefs = await SharedPreferences.getInstance();
       final stored = prefs.getString(_key) ?? '';
@@ -78,8 +126,11 @@ class PinService extends ChangeNotifier {
         diff |= actual[i] ^ expected[i];
       }
       if (diff == 0) {
+        await _resetLockout(prefs);
         _unlocked = true;
         notifyListeners();
+      } else {
+        await _registerWrongAttempt(prefs);
       }
       return diff == 0;
     } catch (_) {
@@ -87,13 +138,60 @@ class PinService extends ChangeNotifier {
     }
   }
 
+  /// One wrong PIN: after [maxWrongAttempts] in a row, a lockout starts
+  /// and every further lockout waits twice as long (30s, 60s, 120s ...,
+  /// capped at [maxLockout]). The state is persisted so restarting the
+  /// app neither escapes the wait nor resets the growth.
+  Future<void> _registerWrongAttempt(SharedPreferences prefs) async {
+    _failedAttempts++;
+    if (_failedAttempts >= maxWrongAttempts) {
+      _lockoutCount++;
+      var wait = baseLockout;
+      for (var i = 1; i < _lockoutCount; i++) {
+        wait *= 2;
+        if (wait >= maxLockout) {
+          wait = maxLockout;
+          break;
+        }
+      }
+      _lockoutUntil = clock().add(wait);
+      _failedAttempts = 0; // the next lockout needs 5 fresh wrongs
+    }
+    try {
+      await prefs.setInt(_attemptsKey, _failedAttempts);
+      await prefs.setInt(_lockoutUntilKey,
+          _lockoutUntil?.millisecondsSinceEpoch ?? 0);
+      await prefs.setInt(_lockoutCountKey, _lockoutCount);
+    } catch (_) {}
+  }
+
+  /// The correct PIN was entered: attempt and lockout counters restart
+  /// from zero (a vendor who remembers the PIN is not punished next
+  /// week for one bad evening).
+  Future<void> _resetLockout(SharedPreferences prefs) async {
+    _failedAttempts = 0;
+    _lockoutUntil = null;
+    _lockoutCount = 0;
+    try {
+      await prefs.setInt(_attemptsKey, 0);
+      await prefs.setInt(_lockoutUntilKey, 0);
+      await prefs.setInt(_lockoutCountKey, 0);
+    } catch (_) {}
+  }
+
   Future<void> clearPin() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_key);
+      await prefs.remove(_attemptsKey);
+      await prefs.remove(_lockoutUntilKey);
+      await prefs.remove(_lockoutCountKey);
     } catch (_) {}
     _hasPin = false;
     _unlocked = false;
+    _failedAttempts = 0;
+    _lockoutUntil = null;
+    _lockoutCount = 0;
     notifyListeners();
   }
 
