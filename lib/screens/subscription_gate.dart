@@ -55,8 +55,9 @@ class _SubscriptionGateState extends State<SubscriptionGate>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Coming back from the background: re-check with the server so a
-    // renewal made on the web console takes effect quickly.
-    if (state == AppLifecycleState.resumed) _check();
+    // renewal made on the web console takes effect quickly. SILENTLY -
+    // never show the spinner again (see _check).
+    if (state == AppLifecycleState.resumed) _check(silent: true);
   }
 
   void _deny(String reason) {
@@ -114,9 +115,16 @@ class _SubscriptionGateState extends State<SubscriptionGate>
     return exp > now;
   }
 
-  Future<void> _check() async {
+  /// Re-checks the subscription.
+  ///
+  /// [silent] (app resume): NO spinner, and NO setState while the result
+  /// is unchanged. Showing the spinner on resume used to unmount the
+  /// child (HomeShell), wiping the vendor's open screen, cart and scroll
+  /// positions on every app switch. The screen now only changes when the
+  /// account is genuinely blocked/expired (or newly allowed again).
+  Future<void> _check({bool silent = false}) async {
     if (!mounted) return;
-    setState(() => _checking = true);
+    if (!silent) setState(() => _checking = true);
     final auth = context.read<AuthProvider>();
     final uid = auth.uid;
     if (uid == null) {
@@ -162,6 +170,14 @@ class _SubscriptionGateState extends State<SubscriptionGate>
     }
 
     if (mounted) {
+      if (silent && allowed && _allowed && !_checking) {
+        // Silent resume re-check, nothing the user can see changed:
+        // skip setState entirely so the running app's subtree (cart,
+        // scroll, open order) is never touched. (A real block goes
+        // through _deny above / the setState path - the screen DOES
+        // change when the account is actually blocked.)
+        return;
+      }
       setState(() {
         _account = account;
         _allowed = allowed;
