@@ -69,6 +69,37 @@ class UpdateService {
   // so the frequent automatic checks are essentially free.
   static const String _kEtag = 'ota_github_etag_v2';
 
+  /// ETag from the last 200 response, HELD IN MEMORY ONLY. It is written
+  /// to SharedPreferences (commitPendingEtag) ONLY after the vendor has
+  /// actually seen the prompt (gate opened) - never before. Saving it
+  /// right after the fetch used to hide updates: if the prompt was then
+  /// skipped (open cart, dead context, ...) the next check answered 304
+  /// "nothing changed" and the update was never shown to anyone.
+  static String? _pendingEtag;
+
+  /// A fresh check starts clean: an ETag held from an older (failed or
+  /// superseded) check must never be committed later by accident.
+  static void beginEtagCheck() => _pendingEtag = null;
+
+  /// Called when a 200 response carries a new ETag. Only HOLDS it - see
+  /// commitPendingEtag for the moment it is allowed to be saved.
+  static void holdEtag(String? etag) {
+    if (etag != null && etag.isNotEmpty) _pendingEtag = etag;
+  }
+
+  /// Saves the held ETag - the ONLY path that writes it. Callers must
+  /// call this ONLY once the update was acted on: the prompt is on
+  /// screen (_openGate) or there was nothing to show at all (no newer
+  /// build / no update). A skipped prompt deliberately does NOT commit,
+  /// so the next check refetches the full body and the prompt appears.
+  static Future<void> commitPendingEtag() async {
+    final e = _pendingEtag;
+    if (e == null || e.isEmpty) return;
+    try {
+      await (await SharedPreferences.getInstance()).setString(_kEtag, e);
+    } catch (_) {}
+  }
+
   /// Version the vendor chose to skip with "Later". It is remembered so
   /// an automatic resume does not immediately show the same prompt again.
   static const String laterVersionKey = 'ota_later_version';
@@ -106,6 +137,7 @@ class UpdateService {
     // 1) GitHub Releases - the automatic path (CI creates a release on
     //    every push to main, so this is always current).
     try {
+      beginEtagCheck(); // held ETag from an older check is stale now
       String? etag;
       if (!forceRefresh) {
         try {
@@ -126,11 +158,9 @@ class UpdateService {
       if (r.statusCode == 304) return null; // nothing changed since last check
       if (r.statusCode == 200 && r.data is Map) {
         final newEtag = r.headers.value('etag');
-        if (newEtag != null && newEtag.isNotEmpty) {
-          try {
-            await (await SharedPreferences.getInstance()).setString(_kEtag, newEtag);
-          } catch (_) {}
-        }
+        // HOLD, not save: committing before the prompt was actually
+        // shown is what silently hid updates (304 forever after).
+        holdEtag(newEtag);
         final d = r.data as Map;
         final tag = (d['tag_name'] ?? '').toString();
         final build =
@@ -264,7 +294,12 @@ Future<void> backgroundUpdateCheck(BuildContext context,
   try {
     final update = await CrashReporter.guard('ota',
         () async => await UpdateService.hasNewer(forceRefresh: forceRefresh));
-    if (update == null) return;
+    if (update == null) {
+      // Nothing newer / no update at all: nothing could be hidden, so
+      // the held ETag may be saved - future checks become free 304s.
+      await UpdateService.commitPendingEtag();
+      return;
+    }
 
     // "Later" means later - do not show the same prompt again on every
     // resume. A newer version gets a fresh prompt; forced ones ignore it.
@@ -273,16 +308,20 @@ Future<void> backgroundUpdateCheck(BuildContext context,
         final prefs = await SharedPreferences.getInstance();
         if ((prefs.getInt(UpdateService.laterVersionKey) ?? 0) ==
             update.versionCode) {
+          // The vendor already SAW and skipped this exact version - the
+          // ETag may be saved (this is not a hidden update).
+          await UpdateService.commitPendingEtag();
           return;
         }
       } catch (_) {}
     }
 
     await UpdateService.preDownload(update); // silent, ignore failures
-    if (!context.mounted) return;
+    if (!context.mounted) return; // no commit: the prompt still owes a showing
 
     // Never interrupt an open cart - a vendor placing an order must not
-    // be pushed into the Android installer mid-checkout.
+    // be pushed into the Android installer mid-checkout. NO ETag commit
+    // here: the update must still show once the cart is empty.
     try {
       if ((await LocalDb.I.cartItems()).isNotEmpty) return;
     } catch (_) {}
@@ -294,6 +333,11 @@ Future<void> backgroundUpdateCheck(BuildContext context,
 }
 
 void _openGate(BuildContext context, AppUpdate update) {
+  // The prompt is now VISIBLE to the vendor - this is the first moment
+  // the ETag may be saved. Committing any earlier (right after the
+  // fetch) used to hide updates behind an eternal 304 whenever the
+  // prompt got skipped here (open cart / dead context).
+  UpdateService.commitPendingEtag();
   UpdateService.gateVisible = true;
   Navigator.of(context, rootNavigator: true)
       .push(MaterialPageRoute(
