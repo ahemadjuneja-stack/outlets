@@ -114,7 +114,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   Future<void> _markDone() async {
     await context.read<OrdersProvider>().markPacked(widget.orderId);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order done ho gaya')));
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order marked done')));
   }
 
   /// Changes one line item's quantity (big +/- dialog, then a sync-safe
@@ -129,7 +129,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     await _loadItems();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Quantity update ho gayi')),
+        const SnackBar(content: Text('Quantity updated')),
       );
     }
   }
@@ -140,13 +140,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
-        title: const Text('Order cancel karo?'),
+        title: const Text('Cancel this order?'),
         content: Text(
-          'Order ${o.id} cancel ho jayega. History me CANCELLED dikhega, '
-          'lekin packing list se hat jayega.',
+          'Order ${o.id} will be cancelled. It will show as CANCELLED in the history, '
+          'but it will be removed from the packing list.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Nahi')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')),
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: AppColors.danger,
@@ -162,7 +162,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     await context.read<OrdersProvider>().cancelOrder(widget.orderId);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Order cancel ho gaya')),
+        const SnackBar(content: Text('Order cancelled')),
       );
     }
   }
@@ -252,7 +252,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     final items = _items;
     if (items == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Items load ho rahe hain - ek second ruko')),
+        const SnackBar(content: Text('Loading items - one moment')),
       );
       return;
     }
@@ -272,30 +272,30 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             children: [
               const Padding(
                 padding: EdgeInsets.fromLTRB(10, 4, 10, 8),
-                child: Text('Order share karo',
+                child: Text('Share order',
                     style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
               ),
               ListTile(
                 minVerticalPadding: 14,
                 leading: const Icon(Icons.chat, color: AppColors.ok, size: 30),
-                title: const Text('WhatsApp par text bhejo',
+                title: const Text('Send as WhatsApp text',
                     style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
-                subtitle: const Text('Order ki poori detail text me'),
+                subtitle: const Text('Full order details as text'),
                 onTap: () => Navigator.pop(sheetContext, 'text'),
               ),
               ListTile(
                 minVerticalPadding: 14,
                 leading: const Icon(Icons.picture_as_pdf_outlined,
                     color: AppColors.danger, size: 30),
-                title: const Text('PDF share karo',
+                title: const Text('Share as PDF',
                     style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
-                subtitle: const Text('Saaf PDF - WhatsApp/print ke liye'),
+                subtitle: const Text('Clean PDF - for WhatsApp or printing'),
                 onTap: () => Navigator.pop(sheetContext, 'pdf'),
               ),
               ListTile(
                 minVerticalPadding: 14,
                 leading: const Icon(Icons.copy, color: AppColors.accent, size: 28),
-                title: const Text('Text copy karo',
+                title: const Text('Copy as text',
                     style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
                 onTap: () => Navigator.pop(sheetContext, 'copy'),
               ),
@@ -311,7 +311,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         await Clipboard.setData(ClipboardData(text: text));
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Order text copy ho gaya')),
+            const SnackBar(content: Text('Order text copied')),
           );
         }
       } else if (action == 'text') {
@@ -319,7 +319,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
         if (!ok && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('WhatsApp nahi khul paya')),
+            const SnackBar(content: Text('Could not open WhatsApp')),
           );
         }
       } else if (action == 'pdf') {
@@ -332,7 +332,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Share nahi hua - dobara try karo')),
+          const SnackBar(content: Text('Could not share - try again')),
         );
       }
     }
@@ -397,7 +397,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         actions: [
           StatusChip(status: o.status),
           IconButton(
-            tooltip: 'Order share karo',
+            tooltip: 'Share order',
             icon: const Icon(Icons.share_outlined),
             onPressed: () => _share(o),
           ),
@@ -437,7 +437,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 children: [
                   Icon(Icons.cancel_outlined, color: AppColors.danger, size: 28),
                   SizedBox(width: 10),
-                  Text('Order cancel ho gaya',
+                  Text('Order cancelled',
                       style: TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w800,
@@ -473,7 +473,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               ),
               onPressed: () => _cancelOrder(o),
               icon: const Icon(Icons.cancel_outlined, size: 24),
-              label: const Text('Order cancel karo',
+              label: const Text('Cancel order',
                   style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
             ),
           ],
@@ -680,7 +680,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   ),
                   if (it.dbId != null) ...[
                     IconButton(
-                      tooltip: 'Qty badlo',
+                      tooltip: 'Change qty',
                       icon: const Icon(Icons.edit_outlined,
                           color: AppColors.accent, size: 24),
                       onPressed: () => _editQty(it),
@@ -981,7 +981,7 @@ class _QtyDialogState extends State<_QtyDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text('Nayi quantity chuno',
+          const Text('Choose a new quantity',
               style: TextStyle(fontSize: 14.5, color: AppColors.textDim)),
           const SizedBox(height: 14),
           Row(

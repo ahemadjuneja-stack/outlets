@@ -411,7 +411,7 @@ class _ThumbnailCropScreenState extends State<ThumbnailCropScreen> {
                           const SizedBox(width: 8),
                           Flexible(
                             child: Text(
-                              'Poori photo dikhti hai - drag karke set karo, '
+                              'The full photo is visible - drag to set it, '
                               'zoom IN for tight crop, zoom OUT for clean '
                               'dark padding. Frame stays locked at '
                               '${thumbAspectLabel(widget.aspect)}',

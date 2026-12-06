@@ -37,11 +37,11 @@ class _PinGateState extends State<PinGate> {
   Future<void> _create() async {
     final pin = _pin.text.trim();
     if (!PinService.I.isValidPin(pin)) {
-      setState(() => _error = '4 digit ka PIN daalo');
+      setState(() => _error = 'Enter a 4-digit PIN');
       return;
     }
     if (pin != _confirm.text.trim()) {
-      setState(() => _error = 'Dono PIN same nahi hain - dobara daalo');
+      setState(() => _error = 'The two PINs do not match - try again');
       return;
     }
     setState(() {
@@ -52,14 +52,14 @@ class _PinGateState extends State<PinGate> {
     if (!mounted) return;
     setState(() {
       _busy = false;
-      if (!ok) _error = 'PIN save nahi hua - dobara try karo';
+      if (!ok) _error = 'Could not save the PIN - try again';
     });
   }
 
   Future<void> _unlock() async {
     final pin = _pin.text.trim();
     if (pin.length != 4) {
-      setState(() => _error = '4 digit ka PIN daalo');
+      setState(() => _error = 'Enter a 4-digit PIN');
       return;
     }
     setState(() {
@@ -71,7 +71,7 @@ class _PinGateState extends State<PinGate> {
     setState(() {
       _busy = false;
       if (!ok) {
-        _error = 'Galat PIN - dobara try karo';
+        _error = 'Wrong PIN - try again';
         _pin.clear();
       }
     });
@@ -81,10 +81,10 @@ class _PinGateState extends State<PinGate> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('PIN bhool gaye?'),
+        title: const Text('Forgot your PIN?'),
         content: const Text(
-          'PIN reset karne ke liye app se sign out karna padega. '
-          'Google se dobara sign in karo, phir naya PIN set kar sakte ho.',
+          'To reset the PIN you will need to sign out of the app. '
+          'Sign in again with Google, then set a new PIN.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -147,7 +147,7 @@ class _PinGateState extends State<PinGate> {
   Widget _setup() {
     return Scaffold(
       backgroundColor: AppColors.bg,
-      appBar: AppBar(title: Text('${widget.title} PIN set karo')),
+      appBar: AppBar(title: Text('Set ${widget.title} PIN')),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -158,21 +158,21 @@ class _PinGateState extends State<PinGate> {
                 const Icon(Icons.lock_outline, size: 64, color: AppColors.accent),
                 const SizedBox(height: 18),
                 const Text(
-                  '4 digit PIN banao',
+                  'Create a 4-digit PIN',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Yeh PIN Settings, Godown aur Orders kholne ke liye lagega. '
-                  'Sirf tumhare phone me save hota hai (hashed).',
+                  'This PIN protects Settings, Godown and Orders. '
+                  'It is saved only on your phone, in hashed form.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 14.5, color: AppColors.textDim, height: 1.45),
                 ),
                 const SizedBox(height: 24),
                 _pinField(
                   controller: _pin,
-                  label: 'Naya 4-digit PIN',
+                  label: 'New 4-digit PIN',
                   onSubmitted: _create,
                 ),
                 const SizedBox(height: 14),
@@ -191,7 +191,7 @@ class _PinGateState extends State<PinGate> {
                   ],
                   onSubmitted: (_) => _create(),
                   decoration: const InputDecoration(
-                    labelText: 'Wahi PIN dobara daalo',
+                    labelText: 'Re-enter the same PIN',
                     counterText: '',
                     prefixIcon: Icon(Icons.lock_outline, size: 26),
                   ),
@@ -207,7 +207,7 @@ class _PinGateState extends State<PinGate> {
                           child: CircularProgressIndicator(
                               color: AppColors.onAccent, strokeWidth: 3),
                         )
-                      : const Text('PIN Save karo'),
+                      : const Text('Save PIN'),
                 ),
               ],
             ),
@@ -220,7 +220,7 @@ class _PinGateState extends State<PinGate> {
   Widget _unlockView() {
     return Scaffold(
       backgroundColor: AppColors.bg,
-      appBar: AppBar(title: Text('${widget.title} - PIN daalo')),
+      appBar: AppBar(title: Text('${widget.title} - Enter PIN')),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -231,7 +231,7 @@ class _PinGateState extends State<PinGate> {
                 const Icon(Icons.lock_outline, size: 64, color: AppColors.accent),
                 const SizedBox(height: 18),
                 const Text(
-                  'PIN daalo',
+                  'Enter PIN',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
                 ),
@@ -252,13 +252,13 @@ class _PinGateState extends State<PinGate> {
                           child: CircularProgressIndicator(
                               color: AppColors.onAccent, strokeWidth: 3),
                         )
-                      : const Text('Unlock karo'),
+                      : const Text('Unlock'),
                 ),
                 const SizedBox(height: 12),
                 TextButton(
                   onPressed: _busy ? null : _forgot,
                   child: const Text(
-                    'PIN bhool gaye?',
+                    'Forgot your PIN?',
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                   ),
                 ),
@@ -307,11 +307,11 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
     final oldPin = _old.text.trim();
     final newPin = _new.text.trim();
     if (!PinService.I.isValidPin(newPin)) {
-      setState(() => _error = 'Naya PIN 4 digit ka hona chahiye');
+      setState(() => _error = 'The new PIN must be 4 digits');
       return;
     }
     if (newPin != _confirm.text.trim()) {
-      setState(() => _error = 'Naya PIN dono jagah same likho');
+      setState(() => _error = 'Enter the same new PIN in both fields');
       return;
     }
     setState(() {
@@ -322,7 +322,7 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = 'Purana PIN galat hai';
+        _error = 'The current PIN is wrong';
       });
       return;
     }
@@ -333,7 +333,7 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
     } else {
       setState(() {
         _busy = false;
-        _error = 'PIN save nahi hua - dobara try karo';
+        _error = 'Could not save the PIN - try again';
       });
     }
   }
@@ -342,8 +342,8 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('PIN hatao?'),
-        content: const Text('Settings, Godown aur Orders bina PIN ke khulenge.'),
+        title: const Text('Remove PIN?'),
+        content: const Text('Settings, Godown and Orders will open without a PIN.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(
@@ -352,7 +352,7 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
               foregroundColor: Colors.black,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Hatao'),
+            child: const Text('Remove'),
           ),
         ],
       ),
@@ -366,7 +366,7 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
   Widget build(BuildContext context) {
     final hasPin = PinService.I.hasPin;
     return AlertDialog(
-      title: Text(hasPin ? 'PIN badlo' : 'PIN set karo'),
+      title: Text(hasPin ? 'Change PIN' : 'Set PIN'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -382,7 +382,7 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
                   FilteringTextInputFormatter.digitsOnly,
                   LengthLimitingTextInputFormatter(4),
                 ],
-                decoration: const InputDecoration(labelText: 'Purana PIN', counterText: ''),
+                decoration: const InputDecoration(labelText: 'Current PIN', counterText: ''),
               ),
               const SizedBox(height: 10),
             ],
@@ -396,7 +396,7 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
                 FilteringTextInputFormatter.digitsOnly,
                 LengthLimitingTextInputFormatter(4),
               ],
-              decoration: const InputDecoration(labelText: 'Naya 4-digit PIN', counterText: ''),
+              decoration: const InputDecoration(labelText: 'New 4-digit PIN', counterText: ''),
             ),
             const SizedBox(height: 10),
             TextField(
@@ -409,7 +409,7 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
                 FilteringTextInputFormatter.digitsOnly,
                 LengthLimitingTextInputFormatter(4),
               ],
-              decoration: const InputDecoration(labelText: 'Naya PIN dobara', counterText: ''),
+              decoration: const InputDecoration(labelText: 'Re-enter new PIN', counterText: ''),
             ),
             if (_error != null) ...[
               const SizedBox(height: 10),
@@ -422,7 +422,7 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
         if (hasPin)
           TextButton(
             onPressed: _busy ? null : _remove,
-            child: const Text('PIN hatao', style: TextStyle(color: AppColors.danger)),
+            child: const Text('Remove PIN', style: TextStyle(color: AppColors.danger)),
           ),
         TextButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
         FilledButton(
