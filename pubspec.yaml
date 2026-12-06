@@ -55,9 +55,6 @@ dependencies:
   url_launcher: ^6.3.1
   # 4-digit app PIN: salted, iterated SHA-256 (never the PIN itself).
   crypto: ^3.0.3
-  # Share an order as a clean PDF (WhatsApp appears in the share sheet).
-  pdf: ^3.11.1
-  printing: ^5.13.4
 
   cupertino_icons: ^1.0.8
 
@@ -69,26 +66,12 @@ dev_dependencies:
   # needed; LocalDb runs against a real sqlite3 file via sqflite ffi.
   sqflite_common_ffi: ^2.3.0
 
-dependency_overrides:
-  # image 4.11.0 calls ZLibDecoder.decodeLazy (a Dart 3.10 API) while its
-  # pubspec still claims sdk ^3.0.0. Flutter 3.35.5 ships Dart 3.9.2, so the
-  # kernel snapshot fails. pdf/printing accept image >=4.1.0, so pin a
-  # version that compiles on the CI Flutter.
-  image: 4.8.0
-
 flutter:
   uses-material-design: true
   assets:
     - assets/logo_white.png
     - assets/cloud_logo.png
     - assets/outlet_wordmark.png
-    # Order-slip PDF fonts: merged Noto Sans + Devanagari + Gujarati
-    # (SIL OFL 1.1 - see assets/fonts/OFL.txt) so Hindi and Gujarati
-    # customer/product names render instead of turning into '?'. The
-    # TTFs are stored gzip+base64 (text assets), decoded at runtime.
-    - assets/fonts/NotoSansMulti-Regular.ttf.gz.b64
-    - assets/fonts/NotoSansMulti-Bold.ttf.gz.b64
-    - assets/fonts/OFL.txt
 
   # Brand wordmark font: thick, modern, rounded geometric sans.
   fonts:
