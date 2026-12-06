@@ -1,15 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../app_theme.dart';
-import '../config/legal.dart';
 import '../data/pin_service.dart';
 import '../data/remote_config_service.dart';
 import '../state/auth_provider.dart';
 import '../state/settings_provider.dart';
 import '../widgets/pin_gate.dart';
 import 'admin_screen.dart';
+import 'privacy_policy_screen.dart';
 
 /// Settings screen, reachable from the small gear button on both the
 /// Catalog and the Godown screens. Only what is really needed:
@@ -157,13 +156,13 @@ class SettingsScreen extends StatelessWidget {
                     color: AppColors.accent,
                   ),
                   title: Text(
-                    hasPin ? 'PIN badlo / hatao' : 'PIN set karo',
+                    hasPin ? 'Change or remove PIN' : 'Set a PIN',
                     style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                   ),
                   subtitle: const Padding(
                     padding: EdgeInsets.only(top: 6, right: 8),
                     child: Text(
-                      'Settings, Godown aur Orders is 4-digit PIN se khulte hain. PIN hashed form me sirf is phone me rehta hai.',
+                      'Settings, Godown and Orders unlock with this 4-digit PIN. The PIN is stored only on this phone, in hashed form.',
                       style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
                     ),
                   ),
@@ -172,7 +171,7 @@ class SettingsScreen extends StatelessWidget {
                     final changed = await showChangePinDialog(context);
                     if (changed && context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('PIN update ho gaya')),
+                        const SnackBar(content: Text('PIN updated')),
                       );
                     }
                   },
@@ -192,7 +191,7 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 26),
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 8),
-            child: Text('Account aur data',
+            child: Text('Account & data',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
           ),
           const SizedBox(height: 10),
@@ -212,22 +211,14 @@ class SettingsScreen extends StatelessWidget {
               subtitle: const Padding(
                 padding: EdgeInsets.only(top: 6, right: 8),
                 child: Text(
-                  'Kaunsa data store hota hai, kis liye, aur kaise delete hota hai.',
+                  'What data is stored, why, and how to delete it.',
                   style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
                 ),
               ),
-              trailing: const Icon(Icons.open_in_new, size: 20),
-              onTap: () async {
-                final ok = await launchUrl(
-                  Uri.parse(LegalLinks.privacyPolicy),
-                  mode: LaunchMode.externalApplication,
-                );
-                if (!ok && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Browser nahi khul paya')),
-                  );
-                }
-              },
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen()),
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -242,7 +233,7 @@ class SettingsScreen extends StatelessWidget {
                   const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
               leading: const Icon(Icons.delete_forever_outlined,
                   size: 28, color: AppColors.danger),
-              title: const Text('Account delete karo',
+              title: const Text('Delete account',
                   style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.w800,
@@ -250,7 +241,7 @@ class SettingsScreen extends StatelessWidget {
               subtitle: const Padding(
                 padding: EdgeInsets.only(top: 6, right: 8),
                 child: Text(
-                  'Account, catalog, orders, photos aur login hamesha ke liye delete ho jayenge.',
+                  'Permanently deletes your account, catalog, orders, photos and login.',
                   style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
                 ),
               ),
@@ -263,18 +254,10 @@ class SettingsScreen extends StatelessWidget {
                 );
                 if (done == true && context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Account delete ho gaya')),
+                    const SnackBar(content: Text('Account deleted')),
                   );
                 }
               },
-            ),
-          ),
-          const SizedBox(height: 22),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 8),
-            child: Text(
-              'OUTLET — privacy questions: ${LegalLinks.supportEmail}',
-              style: TextStyle(fontSize: 12.5, color: AppColors.textDim, height: 1.5),
             ),
           ),
         ],
@@ -305,7 +288,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
 
   Future<void> _delete() async {
     if (_confirm.text.trim().toUpperCase() != 'DELETE') {
-      setState(() => _error = 'Confirm karne ke liye DELETE likho');
+      setState(() => _error = 'Type DELETE to confirm');
       return;
     }
     setState(() {
@@ -327,18 +310,18 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Account delete karo?'),
+      title: const Text('Delete account?'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Yeh permanent hai:\n'
-              '• Catalog, orders aur photos delete honge\n'
-              '• Cloud ka data delete hoga\n'
-              '• Login account delete hoga\n\n'
-              'Baad me wapas nahi milega. Confirm karne ke liye DELETE likho.',
+              'This action is permanent:\n'
+              '• Your catalog, orders and photos will be deleted\n'
+              '• Your cloud data will be deleted\n'
+              '• Your login account will be deleted\n\n'
+              'This cannot be undone. Type DELETE to confirm.',
               style: TextStyle(fontSize: 14.5, height: 1.5),
             ),
             const SizedBox(height: 14),
@@ -347,7 +330,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
               enabled: !_busy,
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
-                labelText: 'DELETE likho',
+                labelText: 'Type DELETE',
                 prefixIcon: Icon(Icons.delete_forever_outlined),
               ),
             ),
@@ -362,7 +345,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
       actions: [
         TextButton(
           onPressed: _busy ? null : () => Navigator.pop(context, false),
-          child: const Text('Nahi'),
+          child: const Text('No'),
         ),
         FilledButton(
           style: FilledButton.styleFrom(
