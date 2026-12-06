@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Device sessions - ACTIVE logins, not dead registrations.
@@ -71,6 +72,30 @@ class DeviceSession {
     return id;
   }
 
+  /// Pure slot-limit decision, extracted so the phone rules are testable
+  /// without Firestore:
+  ///
+  /// - A phone that ALREADY occupies a slot (its own device doc has a
+  ///   live heartbeat - true right after a restart) is NEVER blocked by
+  ///   the count, even if other phones have filled every remaining slot
+  ///   in the meantime. Reopening the app must not lose your own slot.
+  /// - A NEW phone is blocked only when OTHER active phones already
+  ///   equal/exceed [maxDevices] - i.e. all slots are busy.
+  ///
+  /// The old `activeCount > maxDevices` check was wrong in both
+  /// directions: it counted this phone against itself (a restarting
+  /// 1st/2nd phone was blocked once a 3rd phone had sneaked in) and it
+  /// blocked a 3rd phone only when 4 phones were running.
+  @visibleForTesting
+  static bool shouldBlockDevice({
+    required bool alreadyInSlot,
+    required int otherActivePhones,
+    required int maxDevices,
+  }) {
+    if (alreadyInSlot) return false;
+    return otherActivePhones >= maxDevices;
+  }
+
   /// Registers this phone for [uid]. Returns false only when the account
   /// is already ACTIVE on the maximum number of OTHER phones, or when an
   /// admin has removed this exact phone (revocation marker).
@@ -108,16 +133,28 @@ class DeviceSession {
       } catch (_) {}
 
       final docs = snap.docs;
-      // Count ALL active phones, including this one. Previously an
-      // already-registered device bypassed the limit entirely, so a 3rd
-      // phone could stay logged in forever by simply reopening the app.
-      final activeCount = docs
+
+      // THIS phone is "in a slot" when its own doc still has a live
+      // heartbeat - which is exactly the case right after a restart (the
+      // previous run kept it fresh). Such a phone is never blocked.
+      final alreadyInSlot = docs.any((d) =>
+          d.id == id &&
+          (((d.data()['lastSeen'] as num?) ?? 0).toInt()) >
+              now - activeWindowMs);
+
+      // Only OTHER phones count against this phone's sign-in.
+      final otherActivePhones = docs
           .where((d) =>
-              (((d.data()['lastSeen'] as num?) ?? 0).toInt() >
-              now - activeWindowMs))
+              d.id != id &&
+              (((d.data()['lastSeen'] as num?) ?? 0).toInt()) >
+                  now - activeWindowMs)
           .length;
-      if (activeCount > maxDevices) {
-        return false; // Too many RUNNING apps (including this phone).
+      if (shouldBlockDevice(
+        alreadyInSlot: alreadyInSlot,
+        otherActivePhones: otherActivePhones,
+        maxDevices: maxDevices,
+      )) {
+        return false; // All slots busy with OTHER running phones.
       }
 
       // Occupy the slot with a fresh heartbeat.

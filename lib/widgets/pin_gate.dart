@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -11,7 +13,8 @@ import '../state/auth_provider.dart';
 /// - No PIN yet: the vendor creates one (twice) and continues.
 /// - PIN set: a big 4-digit unlock screen.
 /// - Unlocked once per app run: every protected area opens without
-///   asking again (a fresh launch asks again).
+///   asking again - until the app goes to the BACKGROUND, which
+///   re-arms the lock (coming back asks for the PIN again).
 class PinGate extends StatefulWidget {
   final Widget child;
   final String title;
@@ -21,17 +24,60 @@ class PinGate extends StatefulWidget {
   State<PinGate> createState() => _PinGateState();
 }
 
-class _PinGateState extends State<PinGate> {
+class _PinGateState extends State<PinGate> with WidgetsBindingObserver {
   final _pin = TextEditingController();
   final _confirm = TextEditingController();
   String? _error;
   bool _busy = false;
 
+  /// Ticks once a second while the wrong-PIN lockout is running, so the
+  /// "try again in Ns" message counts down live.
+  Timer? _lockoutTicker;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // The app may be REOPENED in the middle of a lockout - resume the
+    // countdown right away.
+    if (PinService.I.isLockedOut) _startLockoutTicker();
+  }
+
   @override
   void dispose() {
+    _lockoutTicker?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _pin.dispose();
     _confirm.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Leaving the app re-arms the PIN: coming back asks for it again.
+    // (HomeShell calls PinService.lock() as well - these gates cover the
+    // case where a gate is mounted on a tab that is not even visible.)
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      PinService.I.lock();
+    }
+  }
+
+  /// Updates the countdown text every second while the lockout runs and
+  /// clears it when the wait is over.
+  void _startLockoutTicker() {
+    _lockoutTicker?.cancel();
+    _lockoutTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final remaining = PinService.I.lockoutRemaining;
+      if (remaining == null) {
+        _lockoutTicker?.cancel();
+        _lockoutTicker = null;
+        setState(() => _error = null);
+      } else {
+        setState(() => _error =
+            'Too many wrong attempts. Try again in ${remaining.inSeconds}s');
+      }
+    });
   }
 
   Future<void> _create() async {
@@ -62,12 +108,30 @@ class _PinGateState extends State<PinGate> {
       setState(() => _error = 'Enter a 4-digit PIN');
       return;
     }
+    if (PinService.I.isLockedOut) {
+      // A lockout is running: show the countdown instead of verifying
+      // (verify() refuses during a lockout even with the correct PIN).
+      final remaining = PinService.I.lockoutRemaining!;
+      setState(() => _error =
+          'Too many wrong attempts. Try again in ${remaining.inSeconds}s');
+      _pin.clear();
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
     final ok = await PinService.I.verify(pin);
     if (!mounted) return;
+    if (!ok && PinService.I.isLockedOut) {
+      // The 5th wrong attempt just started the wait: count it down live.
+      setState(() {
+        _busy = false;
+        _pin.clear();
+      });
+      _startLockoutTicker();
+      return;
+    }
     setState(() {
       _busy = false;
       if (!ok) {
@@ -83,25 +147,35 @@ class _PinGateState extends State<PinGate> {
       builder: (ctx) => AlertDialog(
         title: const Text('Forgot your PIN?'),
         content: const Text(
-          'To reset the PIN you will need to sign out of the app. '
-          'Sign in again with Google, then set a new PIN.',
+          'To reset the PIN you must verify with Google first. '
+          'You stay signed in and your data stays exactly as it is.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.danger,
-              foregroundColor: Colors.black,
-            ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Sign out'),
+            child: const Text('Verify with Google'),
           ),
         ],
       ),
     );
     if (ok != true || !mounted) return;
-    await PinService.I.clearPin();
-    if (mounted) await context.read<AuthProvider>().signOut();
+    setState(() => _busy = true); // Google verification running
+    final verified = await context.read<AuthProvider>().verifyGoogleIdentity();
+    if (!mounted) return;
+    if (verified) {
+      // Google re-authentication proved account ownership: reset ONLY
+      // the PIN. No sign-out, no data wipe - catalog, orders, photos,
+      // sync state and the device slot all stay exactly as they are.
+      await PinService.I.clearPin();
+      if (mounted) setState(() => _busy = false);
+      // PinService notifies -> this gate now shows the create-PIN view.
+    } else {
+      setState(() {
+        _busy = false;
+        _error = 'Google verification failed - the PIN was not reset.';
+      });
+    }
   }
 
   Widget _pinField({
@@ -244,7 +318,8 @@ class _PinGateState extends State<PinGate> {
                 const SizedBox(height: 22),
                 FilledButton(
                   style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(54)),
-                  onPressed: _busy ? null : _unlock,
+                  // Disabled while the wrong-PIN lockout counts down.
+                  onPressed: (_busy || PinService.I.isLockedOut) ? null : _unlock,
                   child: _busy
                       ? const SizedBox(
                           width: 24,

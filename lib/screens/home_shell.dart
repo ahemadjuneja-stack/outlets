@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../app_theme.dart';
 import '../data/crash_reporter.dart';
 import '../data/device_session.dart';
+import '../data/pin_service.dart';
 import '../data/remote_config_service.dart';
 import '../data/sync_service.dart';
 import '../data/update_service.dart';
@@ -74,8 +75,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Check for a new version every time the user comes back to the app.
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      // Leaving the app re-arms the PIN: when the vendor comes back,
+      // Settings / Godown / Orders ask for it again. (Every mounted
+      // PinGate locks itself too - this covers the case where the vendor
+      // is on an unprotected tab while backgrounding.)
+      PinService.I.lock();
+      _wasBackground = true;
+    } else if (state == AppLifecycleState.inactive) {
       _wasBackground = true;
     } else if (state == AppLifecycleState.resumed && _wasBackground) {
       _wasBackground = false;
