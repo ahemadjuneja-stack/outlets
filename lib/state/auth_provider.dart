@@ -375,11 +375,22 @@ class AuthProvider extends ChangeNotifier {
 
   /// Deletes the vendor's account and ALL data (Play Store requirement).
   ///
-  /// Firebase requires a recent login for account deletion, so this
-  /// re-verifies the SAME Google account first (the account picker may
-  /// appear). It then deletes the cloud subtree, wipes the local database
-  /// and photos, clears preferences/PIN and deletes the Firebase user.
-  /// Returns null on success, or a clean message on failure.
+  /// Order (crash-safe and abuse-safe):
+  ///   1. Re-verify the SAME Google account (Firebase needs a recent
+  ///      login for user.delete()).
+  ///   2. STOP the sync engine and wait for any in-flight run, so no
+  ///      sync write can re-create documents this deletion removes.
+  ///   3. STOP the device heartbeat + doc listener and suppress the
+  ///      remote-sign-out callback: OUR OWN deletion makes the device
+  ///      doc disappear, which must NOT be mistaken for an admin
+  ///      removal (it would sign out mid-flow and fight the deletion).
+  ///   4. Delete the cloud subtree (AccountDeletionService - each step
+  ///      is idempotent, so a failed run completes when re-run).
+  ///   5. Wipe local data, then user.delete().
+  ///
+  /// Returns null on success, or a clean message on failure. On failure
+  /// the vendor simply taps delete again: every step either no-ops or
+  /// finishes what a previous attempt left behind.
   Future<String?> deleteAccount() async {
     final user = _user;
     if (user == null) return 'Not signed in.';
@@ -396,7 +407,7 @@ class AuthProvider extends ChangeNotifier {
         account = await gsi.authenticate();
       } on GoogleSignInException catch (e) {
         if (e.code.name.toLowerCase().contains('cancel')) {
-          return 'Account delete cancel ho gaya.';
+          return 'Account deletion was cancelled.';
         }
         rethrow;
       }
@@ -408,7 +419,19 @@ class AuthProvider extends ChangeNotifier {
         GoogleAuthProvider.credential(idToken: idToken),
       );
 
-      // Cloud first: if this fails, the account is still intact and the
+      // Stop the sync engine FIRST and drain any in-flight run: while
+      // the loop is alive a push can re-upload documents that this
+      // deletion has just removed, resurrecting the account's data.
+      await SyncService.I.shutdown();
+
+      // Stop the heartbeat + device-doc listener and suppress the
+      // remote-sign-out callback: our OWN deletion removes the device
+      // doc, and without this the listener would call signOut() in the
+      // middle of the flow (freeing slots, wiping prefs, signing out
+      // Firebase before user.delete() can run).
+      await DeviceSession.I.stopForSelfDeletion();
+
+      // Cloud next: if this fails, the account is still intact and the
       // vendor can retry instead of losing the login while data remains.
       await AccountDeletionService.deleteCloudData(user.uid);
 
@@ -426,30 +449,50 @@ class AuthProvider extends ChangeNotifier {
       } catch (_) {}
       await user.delete();
 
+      // Local session cleanup happens directly - NOT via signOut():
+      // the sign-out path would try to free the device slot (already
+      // deleted above) and can only interfere with a finished deletion.
       _user = null;
       _offlineSession = false;
       _needsProfileSetup = false;
       _cachedUid = null;
       _cachedEmail = null;
       _googleSignIn = false;
+      // user.delete() already ended the Firebase session; this clears
+      // any residue of it locally. It is NOT the AuthProvider.signOut()
+      // flow (no DeviceSession cleanup - the whole subtree is gone).
       try {
         await _auth?.signOut();
       } catch (_) {}
       return null;
     } on FirebaseAuthException catch (e) {
+      await _resumeAfterFailedDeletion(user.uid);
       if (e.code == 'requires-recent-login') {
-        return 'Security ke liye dobara Google se sign in karo, phir delete try karo.';
+        return 'For your security, sign in with Google again, then try to delete.';
       }
       if (e.code == 'network-request-failed') {
         return 'No internet connection. Connect and try again.';
       }
-      return 'Account delete nahi hua. Internet check karke dobara try karo.';
+      return 'Could not delete the account. Check your internet connection and try again.';
     } catch (_) {
-      return 'Account delete nahi hua. Internet check karke dobara try karo.';
+      await _resumeAfterFailedDeletion(user.uid);
+      return 'Could not delete the account. Check your internet connection and try again.';
     } finally {
       busy = false;
       notifyListeners();
     }
+  }
+
+  /// Restores the background services a failed deletion stopped (sync
+  /// loop, device heartbeat, remote-sign-out listener). The deletion
+  /// itself is idempotent, so a retry simply finishes the job.
+  Future<void> _resumeAfterFailedDeletion(String uid) async {
+    try {
+      SyncService.I.attach(uid);
+    } catch (_) {}
+    try {
+      await DeviceSession.I.resumeAfterFailedDeletion(uid);
+    } catch (_) {}
   }
 
   Future<void> signOut() async {
@@ -472,13 +515,37 @@ class AuthProvider extends ChangeNotifier {
   /// time a vendor registers. Defaults to an active 30-day trial and a
   /// strict maximum of 2 phones per email. Renewals are handled outside
   /// the app (no payment SDK in the app).
+  ///
+  /// ONE TRIAL PER GOOGLE EMAIL: the trial account doc and the
+  /// trialClaims/{lowercased email} record are written in the SAME batch.
+  /// The security rules require the claim (getAfter) exactly when the
+  /// account doc is created, and the claim can never be updated or
+  /// deleted by the owner - so deleting the account (or even the whole
+  /// Firebase user) and signing back in with the same Google email can
+  /// never mint a second trial.
+  ///
+  /// Vendors whose account doc ALREADY exists (registered before this
+  /// rule) get their claim backfilled instead - a single record write,
+  /// no new trial is minted by it.
   Future<void> _ensureAccountDoc(String uid) async {
     try {
-      final ref = FirebaseFirestore.instance.doc('vendors/$uid/account/main');
+      final fs = FirebaseFirestore.instance;
+      final ref = fs.doc('vendors/$uid/account/main');
       final snap = await ref.get(const GetOptions(source: Source.server));
+      final email = (_user?.email ?? '').trim();
       if (!snap.exists) {
+        if (email.isEmpty) return; // no email -> rules cannot mint a trial
         final now = DateTime.now().millisecondsSinceEpoch;
-        await ref.set({
+        final key = email.toLowerCase();
+        final batch = fs.batch();
+        // The claim MUST land in the same batch as the trial doc - the
+        // rules reject either write alone.
+        batch.set(fs.doc('trialClaims/$key'), {
+          'email': key,
+          'uid': uid,
+          'createdAt': now,
+        });
+        batch.set(ref, {
           'isActive': true,
           'expiryDate': now + 30 * 24 * 3600 * 1000,
           'maxDevices': 2,
@@ -486,7 +553,32 @@ class AuthProvider extends ChangeNotifier {
           'createdAt': now,
           'updatedAt': now,
         });
+        await batch.commit();
+      } else {
+        await _backfillTrialClaim(uid, email);
       }
+    } catch (_) {}
+  }
+
+  /// One-time backfill: an account that predates the trial-claim rule
+  /// gets its trialClaims record now (the rules allow this single create
+  /// for an EXISTING account). This is what closes the loophole for OLD
+  /// vendors too: once the claim exists, even they cannot delete the
+  /// account and re-register for a second trial.
+  Future<void> _backfillTrialClaim(String uid, String email) async {
+    final trimmed = email.trim();
+    if (trimmed.isEmpty) return;
+    final key = trimmed.toLowerCase();
+    final fs = FirebaseFirestore.instance;
+    try {
+      final snap = await fs.doc('trialClaims/$key').get(
+          const GetOptions(source: Source.server));
+      if (snap.exists) return; // already claimed / already backfilled
+      await fs.doc('trialClaims/$key').set({
+        'email': key,
+        'uid': uid,
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+      });
     } catch (_) {}
   }
 
