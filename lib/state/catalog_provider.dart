@@ -259,7 +259,10 @@ class CatalogProvider extends ChangeNotifier {
 
   /// Full product edit: name, rate, subcategory, variant labels and their
   /// default "+" quantities. Stock-out labels that no longer exist are
-  /// pruned so the catalog never shows a ghost variant.
+  /// pruned so the catalog never shows a ghost variant. The legacy
+  /// `sizes` field is CLEARED on every edit: old app versions populated
+  /// it, and keeping it would resurface the removed sizes next to the
+  /// new variant labels (the edit screen merges both lists).
   Future<void> updateProduct({
     required Product product,
     required String name,
@@ -271,6 +274,7 @@ class CatalogProvider extends ChangeNotifier {
     product.name = name.trim();
     product.rate = rate;
     product.subcategoryId = subcategoryId;
+    product.sizes = const [];
     product.variants = variants;
     product.variantQty = variantQty;
     product.stockOutVariants =
@@ -286,6 +290,7 @@ class CatalogProvider extends ChangeNotifier {
           'subcategory_id',
           'name',
           'rate',
+          'sizes',
           'variants',
           'variant_qty',
           'stockout_variants',
