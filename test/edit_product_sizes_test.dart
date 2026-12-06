@@ -6,6 +6,7 @@ import 'package:outlet/data/local_db.dart';
 import 'package:outlet/data/sync_service.dart';
 import 'package:outlet/models.dart';
 import 'package:outlet/state/catalog_provider.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Fix #4: editing a product must CLEAR the legacy `sizes` field.
@@ -24,9 +25,12 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('outlet_sizes_');
     await ImageStore.useRootForTest(root.path);
-    await LocalDb.I.resetForTest();
+    // Private database file for THIS test file only: parallel test
+    // isolates must never share or delete each other's database.
+    await LocalDb.I
+        .useDatabaseFileForTest(p.join(root.path, 'outlet_v1.db'));
     try {
-      await databaseFactory.deleteDatabase('outlet_v1.db');
+      await databaseFactory.deleteDatabase(LocalDb.databasePathForTest!);
     } catch (_) {}
   });
 
