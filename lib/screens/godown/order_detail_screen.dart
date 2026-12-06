@@ -1,14 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
-import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_theme.dart';
 import '../../data/local_db.dart';
 import '../../models.dart';
-import '../../pdf/order_slip_pdf.dart';
 import '../../state/catalog_provider.dart';
 import '../../state/orders_provider.dart';
 import '../../state/settings_provider.dart';
@@ -166,129 +163,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     }
   }
 
-  String _labelOfItem(OrderItem it) => itemLabel(it);
-
-  String _orderText(Order o, List<OrderItem> items, bool showPrice) {
-    final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
-    final when = DateFormat('dd MMM yyyy, hh:mm a').format(dt);
-    final b = StringBuffer()
-      ..writeln('*OUTLET Order*')
-      ..writeln('Order: ${o.id}')
-      ..writeln('Date: $when')
-      ..writeln('Customer: ${o.customerName}');
-    if (o.shopName.isNotEmpty) b.writeln('Shop: ${o.shopName}');
-    if (o.city.isNotEmpty) b.writeln('City: ${o.city}');
-    if (o.mobile.isNotEmpty) b.writeln('Mobile: ${o.mobile}');
-    if (o.address.isNotEmpty) b.writeln('Address: ${o.address}');
-    if (o.note.isNotEmpty) b.writeln('Note: ${o.note}');
-    b.writeln('---');
-    for (var i = 0; i < items.length; i++) {
-      final it = items[i];
-      final label = _labelOfItem(it);
-      final line = StringBuffer('${i + 1}. ${it.name}');
-      if (label.isNotEmpty) line.write(' ($label)');
-      line.write(' x ${it.qty}');
-      if (showPrice) line.write('  ${money(it.rate)}');
-      b.writeln(line);
-    }
-    b.writeln('---');
-    b.writeln('Total items: ${items.length}');
-    if (showPrice) b.writeln('Total: ${money(o.total)}');
-    return b.toString();
-  }
-
-  Future<List<int>> _buildPdf(Order o, List<OrderItem> items, bool showPrice) =>
-      buildOrderSlipPdf(o, items, showPrice: showPrice);
-
-  Future<void> _share(Order o) async {
-    final items = _items;
-    if (items == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Loading items - one moment')),
-      );
-      return;
-    }
-    final showPrice = context.read<SettingsProvider>().showPrice;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(10, 4, 10, 8),
-                child: Text('Share order',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
-              ),
-              ListTile(
-                minVerticalPadding: 14,
-                leading: const Icon(Icons.chat, color: AppColors.ok, size: 30),
-                title: const Text('Send as WhatsApp text',
-                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
-                subtitle: const Text('Full order details as text'),
-                onTap: () => Navigator.pop(sheetContext, 'text'),
-              ),
-              ListTile(
-                minVerticalPadding: 14,
-                leading: const Icon(Icons.picture_as_pdf_outlined,
-                    color: AppColors.danger, size: 30),
-                title: const Text('Share as PDF',
-                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
-                subtitle: const Text('Clean PDF - for WhatsApp or printing'),
-                onTap: () => Navigator.pop(sheetContext, 'pdf'),
-              ),
-              ListTile(
-                minVerticalPadding: 14,
-                leading: const Icon(Icons.copy, color: AppColors.accent, size: 28),
-                title: const Text('Copy as text',
-                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
-                onTap: () => Navigator.pop(sheetContext, 'copy'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (!mounted || action == null) return;
-    final text = _orderText(o, items, showPrice);
-    try {
-      if (action == 'copy') {
-        await Clipboard.setData(ClipboardData(text: text));
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Order text copied')),
-          );
-        }
-      } else if (action == 'text') {
-        final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(text)}');
-        final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
-        if (!ok && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not open WhatsApp')),
-          );
-        }
-      } else if (action == 'pdf') {
-        final bytes = await _buildPdf(o, items, showPrice);
-        await Printing.sharePdf(
-          bytes: Uint8List.fromList(bytes),
-          filename: 'OUTLET_${o.id}.pdf',
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not share - try again')),
-        );
-      }
-    }
-  }
 
   /// Deletes an out-of-stock item from this order.
   Future<void> _deleteItem(OrderItem it) async {
@@ -348,11 +222,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         title: Text('Order ${o.id}', style: const TextStyle(fontSize: 19)),
         actions: [
           StatusChip(status: o.status),
-          IconButton(
-            tooltip: 'Share order',
-            icon: const Icon(Icons.share_outlined),
-            onPressed: () => _share(o),
-          ),
           const SizedBox(width: 6),
         ],
       ),
