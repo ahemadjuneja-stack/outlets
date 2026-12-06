@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
-import 'package:pdf/pdf.dart';
-import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -10,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app_theme.dart';
 import '../../data/local_db.dart';
 import '../../models.dart';
+import '../../pdf/order_slip_pdf.dart';
 import '../../state/catalog_provider.dart';
 import '../../state/orders_provider.dart';
 import '../../state/settings_provider.dart';
@@ -167,8 +166,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     }
   }
 
-  String _labelOfItem(OrderItem it) =>
-      it.variant.isNotEmpty ? it.variant : it.size;
+  String _labelOfItem(OrderItem it) => itemLabel(it);
 
   String _orderText(Order o, List<OrderItem> items, bool showPrice) {
     final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
@@ -199,54 +197,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     return b.toString();
   }
 
-  /// The default PDF font is Latin-only; replace other scripts with '?' so
-  /// a Gujarati/Hindi product name can never crash PDF generation. WhatsApp
-  /// text keeps the original Unicode.
-  String _pdfSafe(String s) => s.replaceAll(RegExp(r'[^\x20-\x7E\n]'), '?');
-
-  Future<List<int>> _buildPdf(Order o, List<OrderItem> items, bool showPrice) async {
-    final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
-    final when = DateFormat('dd MMM yyyy, hh:mm a').format(dt);
-    final doc = pw.Document();
-    doc.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(28),
-        build: (context) => [
-          pw.Text('OUTLET',
-              style: pw.TextStyle(fontSize: 24, fontWeight: pw.FontWeight.bold)),
-          pw.SizedBox(height: 4),
-          pw.Text('Order ${_pdfSafe(o.id)}',
-              style: const pw.TextStyle(fontSize: 13)),
-          pw.SizedBox(height: 12),
-          pw.Text('Date: $when'),
-          pw.Text('Customer: ${_pdfSafe(o.customerName)}'),
-          if (o.shopName.isNotEmpty) pw.Text('Shop: ${_pdfSafe(o.shopName)}'),
-          if (o.city.isNotEmpty) pw.Text('City: ${_pdfSafe(o.city)}'),
-          if (o.mobile.isNotEmpty) pw.Text('Mobile: ${_pdfSafe(o.mobile)}'),
-          if (o.address.isNotEmpty) pw.Text('Address: ${_pdfSafe(o.address)}'),
-          if (o.note.isNotEmpty) pw.Text('Note: ${_pdfSafe(o.note)}'),
-          pw.Divider(),
-          for (var i = 0; i < items.length; i++)
-            pw.Padding(
-              padding: const pw.EdgeInsets.symmetric(vertical: 3),
-              child: pw.Text(
-                '${i + 1}. ${_pdfSafe(items[i].name)}'
-                '${_labelOfItem(items[i]).isEmpty ? '' : ' (${_pdfSafe(_labelOfItem(items[i]))})'}'
-                ' x ${items[i].qty}'
-                '${showPrice ? '  Rs. ${items[i].rate.toStringAsFixed(2)}' : ''}',
-              ),
-            ),
-          pw.Divider(),
-          pw.Text('Total items: ${items.length}'),
-          if (showPrice)
-            pw.Text('Total: Rs. ${o.total.toStringAsFixed(2)}',
-                style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 15)),
-        ],
-      ),
-    );
-    return doc.save();
-  }
+  Future<List<int>> _buildPdf(Order o, List<OrderItem> items, bool showPrice) =>
+      buildOrderSlipPdf(o, items, showPrice: showPrice);
 
   Future<void> _share(Order o) async {
     final items = _items;
