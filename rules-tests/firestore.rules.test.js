@@ -339,7 +339,7 @@ test('4c. unauthenticated access is denied', async () => {
   await assertFails(
     anonymous().firestore().doc(own('categories/c1')).set(categoryDoc()),
   );
-  await assertFails(anonymous().firestore().doc(own('app_config/current')).get());
+  await assertFails(anonymous().firestore().doc('app_config/current').get());
 });
 
 test('4d. unverified admin email does NOT get admin rights', async () => {

@@ -136,6 +136,27 @@ class SyncService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Hard stop for account deletion: cancels the loop and the debounce,
+  /// then DRAINS any in-flight run to completion before returning. Called
+  /// BEFORE AccountDeletionService removes the cloud data - a run that is
+  /// still pushing while documents are being deleted would re-create them
+  /// (a push writes every dirty row it read, whether or not the doc still
+  /// exists remotely).
+  ///
+  /// `run()` sets `syncing` synchronously at its start, so by the time we
+  /// poll, a run that started before is already visible; a timer that has
+  /// not fired yet is cancelled and can never start.
+  Future<void> shutdown() async {
+    _vendorId = null;
+    _loop?.cancel();
+    _loop = null;
+    _debounce?.cancel();
+    while (syncing) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    notifyListeners();
+  }
+
   void schedule() {
     _debounce?.cancel();
     _debounce = Timer(const Duration(seconds: 3), () => run());
