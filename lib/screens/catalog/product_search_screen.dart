@@ -69,7 +69,7 @@ class _ProductSearchScreenState extends State<ProductSearchScreen> {
           textInputAction: TextInputAction.search,
           style: const TextStyle(fontSize: 17),
           decoration: InputDecoration(
-            hintText: 'Product ya variant dhundo...',
+            hintText: 'Search product or variant...',
             border: InputBorder.none,
             suffixIcon: q.isEmpty
                 ? null
@@ -88,14 +88,14 @@ class _ProductSearchScreenState extends State<ProductSearchScreen> {
       body: q.isEmpty
           ? const EmptyState(
               icon: Icons.search,
-              title: 'Product dhundo',
-              subtitle: 'Product ka naam, variant (Red, 1kg...) ya\nsubcategory likhna shuru karo.',
+              title: 'Search products',
+              subtitle: 'Start typing a product name, variant (Red, 1kg...)\nor subcategory.',
             )
           : results.isEmpty
               ? const EmptyState(
                   icon: Icons.search_off,
-                  title: 'Kuch nahi mila',
-                  subtitle: 'Doosra naam ya variant try karo.',
+                  title: 'No results found',
+                  subtitle: 'Try a different name or variant.',
                 )
               : ListView.separated(
                   padding: const EdgeInsets.all(14),

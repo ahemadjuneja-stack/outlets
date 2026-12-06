@@ -73,7 +73,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         actions: [
           const SyncPill(),
           IconButton(
-            tooltip: 'Product dhundo',
+            tooltip: 'Search products',
             icon: const Icon(Icons.search),
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const ProductSearchScreen()),

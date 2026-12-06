@@ -79,13 +79,13 @@ class _EditProductScreenState extends State<EditProductScreen> {
 
     String? error;
     if (name.length < 2) {
-      error = 'Product ka naam likho';
+      error = 'Enter a product name';
     } else if (_subcategoryId.isEmpty) {
-      error = 'Subcategory select karo';
+      error = 'Select a subcategory';
     } else if (rate == null || rate < 0 || !rate.isFinite || rate > 999999999) {
-      error = 'Sahi rate daalo (0 se 99,99,99,999)';
+      error = 'Enter a valid rate (0 to 99,99,99,999)';
     } else if (labels.length > 50) {
-      error = 'Maximum 50 variants allowed hain';
+      error = 'A maximum of 50 variants is allowed';
     }
     if (error != null) {
       setState(() => _error = error);
@@ -114,13 +114,13 @@ class _EditProductScreenState extends State<EditProductScreen> {
       if (!mounted) return;
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Product update ho gaya')),
+        const SnackBar(content: Text('Product updated')),
       );
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Save nahi hua - dobara try karo';
+        _error = 'Could not save - try again';
       });
     }
   }
@@ -148,7 +148,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
 
     return Scaffold(
       backgroundColor: AppColors.bg,
-      appBar: AppBar(title: const Text('Product edit karo')),
+      appBar: AppBar(title: const Text('Edit product')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 30),
@@ -173,7 +173,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
               maxLength: 120,
               style: const TextStyle(fontSize: 17),
               decoration: const InputDecoration(
-                labelText: 'Product ka naam',
+                labelText: 'Product name',
                 prefixIcon: Icon(Icons.inventory_2_outlined),
                 counterText: '',
               ),
@@ -218,7 +218,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
                   onChanged: _saving
                       ? null
                       : (v) => setState(() => _subcategoryId = v ?? ''),
-                  hint: const Text('Subcategory select karo',
+                  hint: const Text('Select a subcategory',
                       style: TextStyle(fontSize: 16, color: AppColors.textDim)),
                 ),
               ),
@@ -228,8 +228,8 @@ class _EditProductScreenState extends State<EditProductScreen> {
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
             const SizedBox(height: 4),
             const Text(
-              'Har variant ka label aur default qty set karo. Khaali chhodne par '
-              'single product rahega. Catalog me pehla "+" tap itni qty add karta hai.',
+              'Set a label and default quantity for each variant. Leave it empty '
+              'to keep the product single. In the catalog, the first "+" tap adds this quantity.',
               style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
             ),
             const SizedBox(height: 12),
@@ -247,7 +247,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
                   : () => setState(() => _variants.add(_VariantEdit('', 1))),
               icon: const Icon(Icons.add, size: 26),
               label: Text(
-                _variants.length >= 50 ? 'Variant limit (50)' : 'Variant add karo',
+                _variants.length >= 50 ? 'Variant limit (50)' : 'Add variant',
                 style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
               ),
             ),
@@ -268,7 +268,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
                       child: CircularProgressIndicator(
                           color: AppColors.onAccent, strokeWidth: 3),
                     )
-                  : const Text('Save karo'),
+                  : const Text('Save'),
             ),
           ],
         ),
@@ -324,7 +324,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
             onTap: _saving ? null : () => setState(() => v.qty++),
           ),
           IconButton(
-            tooltip: 'Variant hatao',
+            tooltip: 'Remove variant',
             icon: const Icon(Icons.close, size: 22, color: AppColors.textDim),
             onPressed: _saving
                 ? null
