@@ -495,6 +495,61 @@ class AuthProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Google re-verification for sensitive local actions (currently the
+  /// "Forgot PIN" reset). Returns true ONLY after the human proved they
+  /// still own the vendor's Google account:
+  ///
+  ///   1. The Google session on this device is signed OUT first, so the
+  ///      following authenticate() ALWAYS shows the account picker - a
+  ///      real re-verification, never a silent reuse of this run's login.
+  ///   2. The chosen account's idToken re-authenticates Firebase.
+  ///   3. The account must be the SAME one signed into the app.
+  ///
+  /// Nothing is signed out of the app and NO local data is touched: the
+  /// caller (PIN reset) only receives true/false and decides itself.
+  /// Cancelling the picker is simply false.
+  Future<bool> verifyGoogleIdentity() async {
+    try {
+      final gsi = GoogleSignIn.instance;
+      if (!_gsiInitialized) {
+        await gsi.initialize();
+        _gsiInitialized = true;
+      }
+      // Force the account picker: authenticate() alone would silently
+      // return the account this app run already holds, which is NOT a
+      // re-verification by the human in front of the screen.
+      try {
+        await gsi.signOut();
+      } catch (_) {}
+      final GoogleSignInAccount account;
+      try {
+        account = await gsi.authenticate();
+      } on GoogleSignInException catch (e) {
+        final code = e.code.name.toLowerCase();
+        if (code.contains('cancel')) return false; // user backed out
+        rethrow;
+      }
+      final idToken = account.authentication.idToken;
+      if (idToken == null || idToken.isEmpty) return false;
+
+      final user = _user;
+      // The verified Google account must be the vendor's own account -
+      // any other Google login on this phone proves nothing.
+      if (user != null &&
+          account.email.toLowerCase() != (user.email ?? '').toLowerCase()) {
+        return false;
+      }
+      if (user != null) {
+        await user.reauthenticateWithCredential(
+          GoogleAuthProvider.credential(idToken: idToken),
+        );
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> signOut() async {
     SyncService.I.detach();
     // Free this phone's login slot BEFORE the Firebase session ends
