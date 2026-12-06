@@ -14,7 +14,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 ///   4. Delete account/main last (removing the flag only after everything
 ///      else is gone).
 ///
-/// Idempotent by design: if an earlier attempt failed halfway, simply
+/// IDempotent by design: if an earlier attempt failed halfway, simply
 /// running this again completes the deletion. The flag stamp checks the
 /// doc's existence first (a merge `set` would silently RE-CREATE a
 /// deleted account doc on a re-run), and every stage just re-lists and

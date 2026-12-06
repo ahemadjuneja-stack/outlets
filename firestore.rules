@@ -127,7 +127,7 @@ service cloud.firestore {
           && existsAfter(trialClaimPath())
           && getAfter(trialClaimPath()).data.get('uid', null) is string
           && getAfter(trialClaimPath()).data.get('uid', '') == vendorId
-          && getAfter(trialClaimPath()).data.get('email', null) is string
+          && getAfter(trialClaimPath()).data.get('email', '') is string
           && getAfter(trialClaimPath()).data.get('email', '').lower()
                  == request.auth.token.email.lower();
     }
