@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import 'image_store.dart';
+import 'order_merge.dart';
 
 /// Local-first database. Every daily action (browsing, cart, orders,
 /// inventory edits) reads and writes here instantly - no network needed.
@@ -594,20 +595,34 @@ class LocalDb {
     return n > 0;
   }
 
-  /// Applies an order pulled from Firestore. Local wins if it is newer or
-  /// still waiting to be pushed (dirty).
+  /// Applies an order pulled from Firestore.
+  ///
+  /// - Local wins when it is NEWER (its edit has not been pushed yet).
+  /// - A DIRTY local copy vs a NEWER remote copy used to return early
+  ///   without adopting anything, which left the two phones permanently
+  ///   different. It now MERGES instead (newer fields win, status is
+  ///   monotonic, the merged result is re-pushed) - see order_merge.dart.
   Future<bool> upsertOrderRemote(Map<String, dynamic> orderRow, List<Map<String, dynamic>> itemRows) async {
     final db = await database;
     final id = orderRow['id'] as String;
     final remoteUpdated = (orderRow['updated_at'] as int? ?? 0);
     final rows = await db.query('orders', where: 'id = ?', whereArgs: [id]);
+    Map<String, dynamic> data;
     if (rows.isNotEmpty) {
       final local = rows.first;
       final localUpdated = (local['updated_at'] as int? ?? 0);
       final localDirty = (local['dirty'] as int? ?? 0) == 1;
-      if (localUpdated >= remoteUpdated || localDirty) return false;
+      if (localUpdated >= remoteUpdated) return false;
+      if (localDirty) {
+        // Conflict: this phone has unsaved edits, but the remote copy is
+        // newer. Merge so neither phone stays diverged forever.
+        data = mergeDirtyOrderWithRemote(local, orderRow);
+      } else {
+        data = Map<String, dynamic>.from(orderRow)..['dirty'] = 0;
+      }
+    } else {
+      data = Map<String, dynamic>.from(orderRow)..['dirty'] = 0;
     }
-    final data = Map<String, dynamic>.from(orderRow)..['dirty'] = 0;
     // The remote copy replaces the local item history - collect the old
     // line items' photo files first so none is orphaned. Files are only
     // deleted AFTER the transaction commits and only when still
