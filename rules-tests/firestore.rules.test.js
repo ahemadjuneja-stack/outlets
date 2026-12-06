@@ -54,6 +54,22 @@ const trialAccount = () => {
   };
 };
 
+// The EXACT batched write AuthProvider._ensureAccountDoc performs for a
+// brand-new vendor: trialClaims/{lowercased email} + the trial account doc
+// in ONE batch - the rules reject either write alone (getAfter both ways).
+function trialBatch(db, uid, email) {
+  const now = Date.now();
+  const key = email.toLowerCase();
+  const batch = db.batch();
+  batch.set(db.doc(`trialClaims/${key}`), {
+    email: key,
+    uid,
+    createdAt: now,
+  });
+  batch.set(db.doc(`vendors/${uid}/account/main`), trialAccount());
+  return batch;
+}
+
 const owner = () => as(VENDOR, 'vendor1@example.com');
 const otherVendor = () => as(OTHER, 'vendor2@example.com');
 const admin = () => as(ADMIN_UID, ADMIN_EMAIL);
@@ -148,8 +164,10 @@ test.after(async () => {
 test.beforeEach(async () => {
   await env.clearFirestore();
   // Catalog / order writes now require a verified email and an ACTIVE,
-  // unexpired account doc. Seed the standard 30-day trial for vendor-1.
-  await owner().firestore().doc('vendors/vendor-1/account/main').set(trialAccount());
+  // unexpired account doc. Seed the standard 30-day trial for vendor-1
+  // EXACTLY the way the app does it now (one batched claim + trial write).
+  const db = owner().firestore();
+  await assertSucceeds(trialBatch(db, VENDOR, 'vendor1@example.com').commit());
 });
 
 // ------------------------------------------------------------------ tests
@@ -501,10 +519,197 @@ test('8. writes need a verified email and an active, unexpired account', async (
 });
 
 test('9. admin collectionGroup("account") read works, vendors cannot', async () => {
-  await as('vendor-3', 'vendor3@example.com')
-    .firestore()
-    .doc('vendors/vendor-3/account/main')
-    .set(trialAccount());
+  // vendor-3 registers the same way the app does (batched claim + trial).
+  await assertSucceeds(
+    trialBatch(
+      as('vendor-3', 'vendor3@example.com').firestore(),
+      'vendor-3',
+      'vendor3@example.com',
+    ).commit(),
+  );
   await assertSucceeds(admin().firestore().collectionGroup('account').get());
   await assertFails(otherVendor().firestore().collectionGroup('account').get());
+});
+
+// ============================ one trial per Google email ============================
+// The abuse this block kills: delete the account (and even the whole
+// Firebase user), sign back in with the SAME Google email (a fresh uid)
+// and mint another free 30-day trial - or unblock an admin-blocked
+// vendor the same way.
+
+test('10a. a brand-new vendor gets exactly ONE trial (batched claim + account)', async () => {
+  await assertSucceeds(
+    trialBatch(
+      as('fresh-uid', 'fresh@example.com').firestore(),
+      'fresh-uid',
+      'fresh@example.com',
+    ).commit(),
+  );
+  // Mixed-case login email: the claim is keyed by the LOWERCASED email,
+  // exactly like the app does (email.toLowerCase()).
+  await assertSucceeds(
+    trialBatch(
+      as('case-uid', 'MixedCase@Example.com').firestore(),
+      'case-uid',
+      'MixedCase@Example.com',
+    ).commit(),
+  );
+});
+
+test('10b. trial doc without the claim (or claim without the trial) is rejected', async () => {
+  const db = as('solo-uid', 'solo@example.com').firestore();
+  // account/main create alone: denied - the rules require the claim to
+  // be minted in the SAME batch (getAfter).
+  await assertFails(db.doc('vendors/solo-uid/account/main').set(trialAccount()));
+  // claim create alone (no account in the batch, none existing): denied.
+  await assertFails(
+    db.doc('trialClaims/solo@example.com').set({
+      email: 'solo@example.com',
+      uid: 'solo-uid',
+      createdAt: Date.now(),
+    }),
+  );
+});
+
+test('11. TRIAL RESET DENY: same email + new Firebase user gets NO second trial', async () => {
+  const db = owner().firestore();
+  // The normal, ALLOWED full deletion first (Play Store requirement).
+  await assertSucceeds(db.doc(own('orders/o1')).set(orderDoc()));
+  await assertSucceeds(
+    db.doc(own('account/main')).set(
+      { deletionRequestedAt: Date.now() },
+      { merge: true },
+    ),
+  );
+  await assertSucceeds(db.doc(own('orders/o1')).delete());
+  await assertSucceeds(db.doc(own('account/main')).delete());
+
+  // The claim SURVIVES the deletion (it is outside vendors/{uid}) and
+  // can be READ back by the owner...
+  await assertSucceeds(db.doc('trialClaims/vendor1@example.com').get());
+  // ...but never updated or deleted - not by the old user...
+  await assertFails(db.doc('trialClaims/vendor1@example.com').delete());
+  await assertFails(
+    db.doc('trialClaims/vendor1@example.com').update({ uid: 'vendor-1-new' }),
+  );
+
+  // user.delete() + re-sign-in with the SAME Google email => NEW uid.
+  const reborn = as('vendor-1-new', 'vendor1@example.com');
+  await assertFails(
+    trialBatch(reborn.firestore(), 'vendor-1-new', 'vendor1@example.com').commit(),
+  );
+  // The SAME-uid reset (delete just the account doc, keep the user) is
+  // dead too: the claim already existed before the batch.
+  await assertFails(
+    trialBatch(owner().firestore(), VENDOR, 'vendor1@example.com').commit(),
+  );
+});
+
+test('12. BLOCKED RESET DENY: a blocked vendor cannot unblock via delete + re-register', async () => {
+  const db = owner().firestore();
+  // Admin blocks the vendor.
+  await assertSucceeds(
+    admin().firestore().doc('vendors/vendor-1/account/main').update({
+      isActive: false,
+    }),
+  );
+  // The blocked vendor may still DELETE their own data (Play Store
+  // requirement) - including the blocked account doc itself.
+  await assertSucceeds(
+    db.doc(own('account/main')).set(
+      { deletionRequestedAt: Date.now() },
+      { merge: true },
+    ),
+  );
+  await assertSucceeds(db.doc(own('account/main')).delete());
+
+  // But re-registering (same email, new uid) mints NO new active trial:
+  const reborn = as('vendor-1-new', 'vendor1@example.com');
+  await assertFails(
+    trialBatch(reborn.firestore(), 'vendor-1-new', 'vendor1@example.com').commit(),
+  );
+});
+
+test('13. NORMAL DELETE ALLOW: a vendor can still delete their own account fully', async () => {
+  const db = owner().firestore();
+  await assertSucceeds(db.doc(own('categories/c1')).set(categoryDoc()));
+  await assertSucceeds(db.doc(own('orders/o1')).set(orderDoc()));
+  await assertSucceeds(db.doc(own('orders/o1/items/i1')).set(itemDoc()));
+
+  // Without the explicit deletion flag nothing is hard-deletable...
+  await assertFails(db.doc(own('categories/c1')).delete());
+  await assertFails(db.doc(own('orders/o1')).delete());
+
+  // ...with the flag, the owner deletes everything, account/main last.
+  await assertSucceeds(
+    db.doc(own('account/main')).set(
+      { deletionRequestedAt: Date.now() },
+      { merge: true },
+    ),
+  );
+  await assertSucceeds(db.doc(own('orders/o1/items/i1')).delete());
+  await assertSucceeds(db.doc(own('orders/o1')).delete());
+  await assertSucceeds(db.doc(own('categories/c1')).delete());
+  await assertSucceeds(db.doc(own('devices/d1')).delete());
+  await assertSucceeds(db.doc(own('account/main')).delete());
+});
+
+test('14. claim records are private, cross-email writes are denied', async () => {
+  const other = otherVendor().firestore();
+  // Claiming for SOMEONE ELSE'S email: denied (the claim id must match
+  // the writer's own token email).
+  await assertFails(
+    other.doc('trialClaims/vendor1@example.com').set({
+      email: 'vendor1@example.com',
+      uid: OTHER,
+      createdAt: Date.now(),
+    }),
+  );
+  // The owner reads their own claim; nobody else reads it; admin can.
+  await assertSucceeds(
+    owner().firestore().doc('trialClaims/vendor1@example.com').get(),
+  );
+  await assertFails(other.doc('trialClaims/vendor1@example.com').get());
+  await assertSucceeds(
+    admin().firestore().doc('trialClaims/vendor1@example.com').get(),
+  );
+});
+
+test('15. OLD VENDORS NOT BLOCKED: existing accounts without a claim keep working (and get backfilled)', async () => {
+  // A vendor registered BEFORE the claim rule: account/main exists, no
+  // claim doc. Seeded with rules disabled (like production data).
+  await env.withSecurityRulesDisabled((ctx) =>
+    ctx
+      .firestore()
+      .doc('vendors/legacy-vendor/account/main')
+      .set(trialAccount()),
+  );
+  const legacy = as('legacy-vendor', 'legacy@example.com');
+  const db = legacy.firestore();
+
+  // (a) The new rule does NOT block the existing vendor: normal catalog
+  // writes still work exactly as before.
+  await assertSucceeds(
+    db.doc('vendors/legacy-vendor/categories/c9').set(categoryDoc()),
+  );
+
+  // (b) The one-time BACKFILL: creating the claim for an EXISTING account
+  // is allowed (a single record write, no new trial is minted by it).
+  await assertSucceeds(
+    db.doc('trialClaims/legacy@example.com').set({
+      email: 'legacy@example.com',
+      uid: 'legacy-vendor',
+      createdAt: Date.now(),
+    }),
+  );
+
+  // (c) After the backfill there is no second trial for that email
+  // either - delete + re-register is dead for old vendors too.
+  await assertFails(
+    trialBatch(
+      as('legacy-vendor-new', 'legacy@example.com').firestore(),
+      'legacy-vendor-new',
+      'legacy@example.com',
+    ).commit(),
+  );
 });

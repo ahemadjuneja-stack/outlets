@@ -92,6 +92,46 @@ service cloud.firestore {
           && acc.data.get('deletionRequestedAt', 0) > 0;
     }
 
+    // =================== one trial per Google email ===================
+    // `trialClaims/{lowercasedEmail}` is an immutable record that a
+    // Google email has consumed its one free trial. It is created in the
+    // SAME batch as the trial account doc (both sides enforce it with
+    // getAfter(), so neither write can land alone), and it can NEVER be
+    // updated or deleted through these rules - not even by its owner.
+    //
+    // Why it survives account deletion: AccountDeletionService deletes
+    // only vendors/{uid}/... - never trialClaims. So the classic abuse -
+    // delete the account (and even the whole Firebase user), sign back in
+    // with the same Google email (new uid!) and mint a fresh 30-day
+    // trial - is dead: the new account/main CREATE requires a claim
+    // that did not exist before the batch and is owned by this uid, and
+    // the surviving claim (old uid) makes that impossible.
+    //
+    // Old vendors are untouched: the requirement applies only to the
+    // CREATE of a NEW trial, never to existing account documents.
+    function trialClaimPath() {
+      return /databases/$(database)/documents/trialClaims/$(request.auth.token.email.lower());
+    }
+
+    // A brand-new trial requires the claim to be minted in THIS SAME
+    // batch: it must NOT exist before the write (exists() == false -
+    // this distinguishes a fresh claim from one that survived an earlier
+    // account deletion) and must exist after it (existsAfter()), owned
+    // by this uid and this email. exists()/existsAfter() are used
+    // instead of get()/getAfter() == null on purpose: a get() on a
+    // missing document is an evaluation error on the rules engine
+    // (which simply denies the write), while exists() cleanly returns
+    // false - every fresh sign-up needs exactly that missing-doc check.
+    function trialClaimFreshFor(vendorId) {
+      return !exists(trialClaimPath())
+          && existsAfter(trialClaimPath())
+          && getAfter(trialClaimPath()).data.get('uid', null) is string
+          && getAfter(trialClaimPath()).data.get('uid', '') == vendorId
+          && getAfter(trialClaimPath()).data.get('email', '') is string
+          && getAfter(trialClaimPath()).data.get('email', '').lower()
+                 == request.auth.token.email.lower();
+    }
+
     // =================== vendor subtree ===================
     // Every path below is deny-by-default: a vendor can ONLY touch its
     // own subtree, and only the specific collections the app uses with
@@ -148,7 +188,12 @@ service cloud.firestore {
         }
 
         allow read: if isOwner(vendorId) || isAdmin();
-        allow create: if isOwner(vendorId) && trialCreateOk(request.resource.data);
+        // A NEW trial now ALSO requires a fresh, same-batch trial claim
+        // (see trialClaimFreshFor) - one trial per Google email, forever,
+        // even after deleting the account and the Firebase user.
+        allow create: if isOwner(vendorId)
+                      && trialCreateOk(request.resource.data)
+                      && trialClaimFreshFor(vendorId);
         // Owner: stamping the login email + registration profile
         // (name / ownerName / city / phone) + leaving a read-only payment
         // trail (lastPaymentId/lastPaymentAt). These fields can NEVER
@@ -397,6 +442,52 @@ service cloud.firestore {
     // weakening the per-vendor owner rules above.
     match /{path=**}/account/{doc} {
       allow read: if isAdmin();
+    }
+
+    // ---------- one-trial-per-email claims ----------
+    // Top-level (NOT under vendors/{uid}) on purpose: the vendor subtree
+    // is wiped on account deletion, but a claim must survive it. Doc id =
+    // the lowercased login email.
+    match /trialClaims/{claimId} {
+      function claimOk(d) {
+        return d.keys().hasOnly(['email', 'uid', 'createdAt'])
+            && d.get('email', null) is string
+            && d.get('email', '').size() > 0
+            && d.get('email', '').size() <= 200
+            && d.get('email', '').lower() == claimId
+            && d.get('uid', null) is string
+            && d.get('uid', '').size() > 0
+            && d.get('uid', '').size() <= 128
+            && d.get('createdAt', null) is int
+            && d.get('createdAt', 0) >= 0
+            && d.get('createdAt', 0) <= maxTs();
+      }
+
+      // The email owner can read their own claim; admin sees all (support).
+      allow read: if isAdmin()
+                  || (signedIn()
+                      && request.auth.token.email.lower() == claimId);
+
+      // CREATE only, and only for the writer's OWN verified email and
+      // uid, and only when a trial account doc is minted in the SAME
+      // batch (existsAfter) - or as a one-time BACKFILL for an account
+      // that already exists (vendors registered before this rule; no
+      // new trial is minted by a backfill, it only records the email).
+      allow create: if signedIn()
+                    && request.auth.token.email_verified == true
+                    && request.auth.token.email.lower() == claimId
+                    && request.resource.data.get('uid', null) == request.auth.uid
+                    && claimOk(request.resource.data)
+                    && (existsAfter(
+                          /databases/$(database)/documents/vendors/$(request.auth.uid)/account/main)
+                        || exists(
+                          /databases/$(database)/documents/vendors/$(request.auth.uid)/account/main));
+
+      // Immutable and undeletable through the rules - not even by the
+      // owner, and not by admin via the app (admin can still manage
+      // disputes from the Firebase console / Admin SDK, which bypasses
+      // rules). This is what makes delete-and-recreate useless.
+      allow update, delete: if false;
     }
 
     // App-wide OTA update config - read-only for logged-in users.

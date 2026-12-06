@@ -35,12 +35,21 @@ class DeviceSession {
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _deviceListener;
   String? _uid;
 
+  /// Set while the vendor's OWN account deletion is in progress. The
+  /// device doc disappearing is then self-inflicted (the deletion flow
+  /// removes it), NOT an admin removal - so the remote-sign-out callback
+  /// must stay silent: firing it would run AuthProvider.signOut() in the
+  /// middle of the deletion and fight it (freeing slots that are already
+  /// being deleted, signing out Firebase before user.delete() runs).
+  bool _selfDeletion = false;
+
   /// Set by AuthProvider: called when THIS phone is removed by an admin.
   /// The device doc disappears -> heartbeat/listener notice it and the
   /// local Firebase session is ended (no zombie phone occupying a slot).
   static void Function()? onRemoteSignOut;
 
   void _remoteSignOut() {
+    if (_selfDeletion) return; // our own deletion, not an admin removal
     final cb = onRemoteSignOut;
     if (cb == null) return;
     _heartbeat?.cancel();
@@ -173,6 +182,32 @@ class DeviceSession {
       // (offline / permission) keep the offline-first session alive.
       if (e.code == 'not-found') _remoteSignOut();
     } catch (_) {}
+  }
+
+  /// Called from AuthProvider.deleteAccount() BEFORE the cloud data is
+  /// removed: stops the heartbeat and the device-doc listener, and marks
+  /// the session so the vanishing device doc is not mistaken for an
+  /// admin removal (no remote-sign-out, no zombie heartbeat writes -
+  /// a heartbeat landing mid-deletion would just re-create the doc).
+  ///
+  /// Idempotent: safe to call again if a previous deletion attempt
+  /// failed halfway and is being re-run.
+  Future<void> stopForSelfDeletion() async {
+    _selfDeletion = true;
+    _heartbeat?.cancel();
+    _heartbeat = null;
+    _deviceListener?.cancel();
+    _deviceListener = null;
+    _uid = null;
+  }
+
+  /// Called when a deletion attempt FAILED midway: un-suppresses the
+  /// remote-sign-out callback and re-registers this phone (re-creating
+  /// the device slot if the deletion got as far as removing it), so the
+  /// session keeps working normally and a retry can happen anytime.
+  Future<void> resumeAfterFailedDeletion(String uid) async {
+    _selfDeletion = false;
+    await register(uid);
   }
 
   /// Called from signOut(): stop the heartbeat and free the slot at once.

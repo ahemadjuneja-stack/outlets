@@ -1,6 +1,6 @@
 # OUTLET — Privacy Policy
 
-**Last updated:** 5 December 2026
+**Last updated:** 6 December 2026
 **App:** OUTLET (`com.outlet.app`)
 **Contact:** ahemadjuneja@gmail.com
 
@@ -25,7 +25,8 @@ location, or files other than the photos the vendor explicitly picks.
 Sign-in uses **Google Sign-In** through Firebase Authentication. When you
 sign in, Google provides your name, email address and profile photo URL to
 the app. OUTLET stores the email address with the vendor account so the
-vendor (and the vendor's distributor/admin) can identify the account.
+vendor (and the vendor's distributor/admin) can identify the account. A
+separate one-per-email trial eligibility record is described in section 7.
 
 Authentication is processed by Google and Firebase. See:
 - Google Privacy Policy: https://policies.google.com/privacy
@@ -63,8 +64,8 @@ fix bugs. They are not used for advertising or sold to anyone.
 
 ## 7. Delete your account and data (in-app)
 
-1. Open **Settings** (gear icon) → **Account aur data**.
-2. Tap **Account delete karo**.
+1. Open **Settings** (gear icon) → **Account & data**.
+2. Tap **Delete account**.
 3. Confirm. The app re-verifies your Google account, deletes the vendor's
    Firestore documents (profile, catalog, orders and line items, devices),
    wipes the local database and photos, and deletes the Firebase login.
@@ -75,6 +76,18 @@ days.
 
 Deleting the account is permanent. Orders and catalog data cannot be
 recovered afterwards. A later Google sign-in creates a brand-new account.
+
+### Trial eligibility record (why it is kept after deletion)
+
+Each Google email can receive the free 30-day trial only **once**. To
+enforce this, a small record `trialClaims/{email address}` (login email,
+Firebase account id, creation date) is kept in Firebase. This record is
+**not deleted when the account is deleted** - it survives so that the same
+email cannot claim a second free trial (or get an admin block lifted) by
+deleting the account and signing in again. It contains only the login
+email, the account id and the claim date - no business or order data. To
+have it reviewed or removed, email **ahemadjuneja@gmail.com** from the
+Google account it belongs to.
 
 ## 8. Children
 
