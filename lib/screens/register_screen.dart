@@ -65,13 +65,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     final errors = <String, String?>{};
     if (business.length < 2) {
-      errors['business'] = 'Outlet ka naam likho';
+      errors['business'] = 'Enter your outlet name';
     }
     if (city.length < 2) {
-      errors['city'] = 'City ka naam likho';
+      errors['city'] = 'Enter your city';
     }
     if (phone == null) {
-      errors['phone'] = '10 digit ka sahi mobile number likho';
+      errors['phone'] = 'Enter a valid 10-digit mobile number';
     }
     setState(() => _errors = errors);
     if (errors.isNotEmpty) return null;
@@ -87,7 +87,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _toast(err);
       return;
     }
-    _toast('Dhanyavaad! Outlet ready hai.');
+    _toast('Thank you! Your outlet is ready.');
   }
 
   Future<void> _skip() async {
@@ -116,13 +116,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 const BrandMark(height: 40),
                 const SizedBox(height: 20),
                 const Text(
-                  'Outlet ki detail bharo',
+                  'Outlet details',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Bas 3 choti details - baad me bhi bhar sakte ho.',
+                  'Just 3 quick details - you can also fill them in later.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 15, color: AppColors.textDim, height: 1.4),
                 ),
@@ -158,7 +158,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   inputFormatters: [LengthLimitingTextInputFormatter(80)],
                   style: const TextStyle(fontSize: 17),
                   decoration: InputDecoration(
-                    labelText: 'Outlet / Dukan ka naam',
+                    labelText: 'Outlet / business name',
                     prefixIcon: const Icon(Icons.storefront_outlined),
                     errorText: _errors['business'],
                   ),
@@ -171,7 +171,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   inputFormatters: [LengthLimitingTextInputFormatter(60)],
                   style: const TextStyle(fontSize: 17),
                   decoration: InputDecoration(
-                    labelText: 'City / Shahar',
+                    labelText: 'City',
                     prefixIcon: const Icon(Icons.location_city_outlined),
                     errorText: _errors['city'],
                   ),
@@ -188,7 +188,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   style: const TextStyle(fontSize: 17),
                   decoration: InputDecoration(
                     labelText: 'Mobile / WhatsApp number',
-                    hintText: '10 digit mobile number',
+                    hintText: '10-digit mobile number',
                     prefixIcon: const Icon(Icons.phone_outlined),
                     errorText: _errors['phone'],
                   ),
@@ -203,7 +203,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           child: CircularProgressIndicator(
                               color: AppColors.onAccent, strokeWidth: 3),
                         )
-                      : const Text('Save karo'),
+                      : const Text('Save'),
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton(
@@ -214,14 +214,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
                   onPressed: busy ? null : _skip,
-                  child: const Text('Skip karo - baad me bharunga'),
+                  child: const Text('Skip for now'),
                 ),
                 const SizedBox(height: 16),
                 TextButton.icon(
                   onPressed: busy ? null : () => context.read<AuthProvider>().signOut(),
                   icon: const Icon(Icons.logout, size: 19),
                   label: const Text(
-                    'Doosra Google account use karo',
+                    'Use a different Google account',
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                   ),
                 ),

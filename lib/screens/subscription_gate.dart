@@ -231,7 +231,7 @@ class _BlockedView extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  reason ?? 'Subscription renew karne ke liye apne distributor se contact karo.',
+                  reason ?? 'Contact your distributor to renew your subscription.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 15.5, color: AppColors.textDim, height: 1.5),
                 ),

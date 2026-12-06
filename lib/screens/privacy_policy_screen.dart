@@ -69,7 +69,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
               'Your catalog, orders and profile are stored offline on your '
               'device first, and synced to Google Cloud Firestore in a private '
               'per-account space. Access is enforced by security rules so one '
-              'vendor cannot read another vendor’s data. Photos remain on '
+              'vendor cannot read another vendor\u2019s data. Photos remain on '
               'your device; a compressed copy may be uploaded for syncing.',
             ),
             const _Section('5. Crash reports'),
