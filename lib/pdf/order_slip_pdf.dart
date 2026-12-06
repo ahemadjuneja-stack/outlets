@@ -20,7 +20,8 @@ import '../models.dart';
 ///
 /// The TTFs ship as gzip+base64 TEXT assets (`.ttf.gz.b64`): they stay
 /// text-safe through every storage and review channel, and are decoded
-/// to real font bytes here right before use.
+/// to real font bytes here right before use. Regenerate them with
+/// tool/build_order_slip_fonts.py.
 const String _regularAsset = 'assets/fonts/NotoSansMulti-Regular.ttf.gz.b64';
 const String _boldAsset = 'assets/fonts/NotoSansMulti-Bold.ttf.gz.b64';
 
@@ -70,10 +71,12 @@ class _SlipFonts {
     );
   }
 
-  /// asset text (base64 of gzip of the TTF) -> font bytes.
+  /// asset text (wrapped base64 of gzip of the TTF) -> font bytes.
   static Future<ByteData> _decodeFontAsset(
       String path, Future<String> Function(String path) loadTextAsset) async {
-    final b64 = (await loadTextAsset(path)).trim();
+    // Standard 76-column wrapped base64: strip ALL whitespace (line
+    // breaks, a possible trailing newline) before decoding.
+    final b64 = (await loadTextAsset(path)).replaceAll(RegExp(r'\s'), '');
     final ttf = Uint8List.fromList(gzip.decode(base64Decode(b64)));
     return ByteData.view(ttf.buffer, ttf.offsetInBytes, ttf.lengthInBytes);
   }
