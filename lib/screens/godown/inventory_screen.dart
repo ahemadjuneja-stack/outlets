@@ -476,8 +476,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
                           SnackBar(
                             content: Text(
                               willBeOut
-                                  ? '${p.name} ab OUT OF STOCK hai - catalog se hat gaya'
-                                  : '${p.name} wapas catalog me aa gaya',
+                                  ? '${p.name} is now OUT OF STOCK - removed from the catalog'
+                                  : '${p.name} is back in the catalog',
                             ),
                           ),
                         );
@@ -541,8 +541,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
                                   SnackBar(
                                     content: Text(
                                       willBeOut
-                                          ? '"$label" ab OUT OF STOCK hai - photo catalog me rahegi'
-                                          : '"$label" wapas IN STOCK hai - order kar sakte ho',
+                                          ? '"$label" is now OUT OF STOCK - the photo stays in the catalog'
+                                          : '"$label" is back IN STOCK - you can order it',
                                     ),
                                   ),
                                 );
