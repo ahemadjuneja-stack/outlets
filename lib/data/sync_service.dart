@@ -9,6 +9,8 @@ import '../models.dart';
 import 'crash_reporter.dart';
 import 'image_store.dart';
 import 'local_db.dart';
+import 'order_retry_queue.dart';
+import 'pull_cursor.dart';
 
 /// One document that could not be synced. Intentionally carries only an
 /// entity type, a LOCAL id and a sanitized reason - never customer data.
@@ -35,14 +37,6 @@ class _WriteOutcome {
   const _WriteOutcome({this.remote});
 }
 
-/// (server time, document id) - the id breaks ties when several docs
-/// were written in the same microsecond, so pagination skips nothing.
-class _PullCursor {
-  final int us;
-  final String id;
-  const _PullCursor(this.us, this.id);
-}
-
 /// One pending item-document write (data == null means delete).
 class _ItemOp {
   final DocumentReference<Map<String, dynamic>> ref;
@@ -50,6 +44,9 @@ class _ItemOp {
   final int bytes;
   const _ItemOp(this.ref, this.data, this.bytes);
 }
+
+/// Outcome of applying ONE pulled order document.
+enum _OrderApplyResult { applied, incomplete }
 
 /// Offline-first sync engine.
 ///
@@ -109,13 +106,28 @@ class SyncService extends ChangeNotifier {
   static const _prodCursorKey = 'lastSync_products';
   static const _orderCursorKey = 'lastSync_orders';
 
-  /// All cursor / migration keys, so a vendor switch can reset them.
+  // Legacy fallback cursors: docs written by OLD app versions have no
+  // `syncedAt` at all and are invisible to the cursor queries above.
+  // They are re-read through `where('syncedAt', isNull: true)` ordered by
+  // their client-clock `updatedAt` instead, with their own cursors.
+  static const _catLegacyCursorKey = 'lastSyncNull_categories';
+  static const _subLegacyCursorKey = 'lastSyncNull_subcategories';
+  static const _prodLegacyCursorKey = 'lastSyncNull_products';
+  static const _orderLegacyCursorKey = 'lastSyncNull_orders';
+
+  /// All cursor / migration keys, so a vendor switch can reset them
+  /// (the retry queue too: its order ids belong to the previous vendor).
   static const cursorKeys = [
     _repullDoneKey,
     _catCursorKey,
     _subCursorKey,
     _prodCursorKey,
     _orderCursorKey,
+    _catLegacyCursorKey,
+    _subLegacyCursorKey,
+    _prodLegacyCursorKey,
+    _orderLegacyCursorKey,
+    OrderRetryQueue.storeKey,
   ];
 
   String? get vendorId => _vendorId;
@@ -222,36 +234,48 @@ class SyncService extends ChangeNotifier {
     return 0; // legacy doc with no syncedAt at all
   }
 
-  bool _cursorAfter(_PullCursor a, _PullCursor b) =>
-      a.us > b.us || (a.us == b.us && a.id.compareTo(b.id) > 0);
+  bool _cursorAfter(PullCursor a, PullCursor b) => a.after(b);
 
-  _PullCursor? _readPullCursor(SharedPreferences prefs, String key) {
-    final v = prefs.get(key);
-    if (v is String) {
-      try {
-        final m = jsonDecode(v) as Map<String, dynamic>;
-        return _PullCursor(m['us'] as int, m['id'] as String);
-      } catch (_) {
-        return null;
-      }
-    }
-    if (v is int) return _PullCursor(v * 1000, ''); // old ms cursor
-    return null;
-  }
+  PullCursor? _readPullCursor(SharedPreferences prefs, String key) =>
+      decodePullCursor(prefs.get(key));
 
   Future<void> _writePullCursor(
-          SharedPreferences prefs, String key, _PullCursor c) =>
-      prefs.setString(
-          key, jsonEncode(<String, dynamic>{'us': c.us, 'id': c.id}));
+          SharedPreferences prefs, String key, PullCursor c) =>
+      prefs.setString(key, encodePullCursor(c));
 
+  /// Cursor value of one document: `updatedAt` (client ms) for the
+  /// legacy fallback pass, `syncedAt` (server µs) otherwise.
+  int _docCursorUs(bool legacy, Map<String, dynamic>? d) => legacy
+      ? (((d?['updatedAt'] as num?) ?? 0).toInt()) * 1000
+      : _syncedAtUs(d);
+
+  /// One page of the pull query.
+  ///
+  /// - [fullRepull] must NOT filter/order by syncedAt: legacy documents
+  ///   without that field would be invisible. Order by document id only.
+  /// - [legacy] (mutually exclusive with fullRepull) reads the documents
+  ///   OLD app versions still write: no `syncedAt` at all. They are
+  ///   matched with an isNull filter and ordered by `updatedAt`, with a
+  ///   lookback window so a lagging client clock cannot hide a doc.
+  /// - Otherwise: ordered by `syncedAt` + document id, strict startAfter.
   Query<Map<String, dynamic>> _pullPageQuery(
     Query<Map<String, dynamic>> col,
     bool fullRepull,
-    _PullCursor? cursor,
-    int pageSize,
-  ) {
-    // Full re-pull must NOT filter/order by syncedAt: legacy documents
-    // without that field would be invisible. Order by document id only.
+    PullCursor? cursor,
+    int pageSize, {
+    bool legacy = false,
+  }) {
+    if (legacy) {
+      final ordered = col
+          .where('syncedAt', isNull: true)
+          .orderBy('updatedAt')
+          .orderBy(FieldPath.documentId);
+      final startAfter = legacyFallbackStartAfter(cursor);
+      return (cursor == null
+              ? ordered
+              : ordered.startAfter(startAfter))
+          .limit(pageSize);
+    }
     final ordered = fullRepull
         ? col.orderBy(FieldPath.documentId)
         : col.orderBy('syncedAt').orderBy(FieldPath.documentId);
@@ -695,112 +719,221 @@ class SyncService extends ChangeNotifier {
       }
     }
 
-    final results = <bool>[
-      await _pullCollection(
+    var ok = true;
+    void add(bool v) => ok = v && ok;
+
+    add(await _pullCollection(
+      'category',
+      fs.collection('$base/categories'),
+      _catCursorKey,
+      (id, d) => LocalDb.I.upsertCategoryRemote(_categoryDocToLocal(id, d)),
+      prefs,
+      fullRepull,
+    ));
+    add(await _pullCollection(
+      'subcategory',
+      fs.collection('$base/subcategories'),
+      _subCursorKey,
+      (id, d) =>
+          LocalDb.I.upsertSubcategoryRemote(_subcategoryDocToLocal(id, d)),
+      prefs,
+      fullRepull,
+    ));
+    add(await _pullCollection(
+      'product',
+      fs.collection('$base/products'),
+      _prodCursorKey,
+      (id, d) => LocalDb.I.upsertProductRemote(_productDocToLocal(id, d)),
+      prefs,
+      fullRepull,
+    ));
+    add(await _pullOrders(fs.collection('$base/orders'), prefs, fullRepull));
+
+    // Legacy fallback: OLD app versions still write docs without a
+    // `syncedAt` field - invisible to the cursor queries above. After the
+    // one-time full re-pull is done, keep reading them by `updatedAt`.
+    if (!fullRepull) {
+      add(await _pullCollection(
         'category',
         fs.collection('$base/categories'),
-        _catCursorKey,
+        _catLegacyCursorKey,
         (id, d) => LocalDb.I.upsertCategoryRemote(_categoryDocToLocal(id, d)),
         prefs,
-        fullRepull,
-      ),
-      await _pullCollection(
+        false,
+        legacy: true,
+      ));
+      add(await _pullCollection(
         'subcategory',
         fs.collection('$base/subcategories'),
-        _subCursorKey,
+        _subLegacyCursorKey,
         (id, d) =>
             LocalDb.I.upsertSubcategoryRemote(_subcategoryDocToLocal(id, d)),
         prefs,
-        fullRepull,
-      ),
-      await _pullCollection(
+        false,
+        legacy: true,
+      ));
+      add(await _pullCollection(
         'product',
         fs.collection('$base/products'),
-        _prodCursorKey,
+        _prodLegacyCursorKey,
         (id, d) => LocalDb.I.upsertProductRemote(_productDocToLocal(id, d)),
         prefs,
-        fullRepull,
-      ),
-      await _pullOrders(fs.collection('$base/orders'), prefs, fullRepull),
-    ];
+        false,
+        legacy: true,
+      ));
+      add(await _pullOrders(fs.collection('$base/orders'), prefs, false,
+          legacy: true));
+    }
 
     // Only finish the migration if EVERY collection was read cleanly.
     // Otherwise the next run repeats the full re-pull instead of moving
     // to a cursor that might skip a failed/incomplete order.
-    if (fullRepull && results.every((ok) => ok)) {
+    if (fullRepull && ok) {
       await prefs.setBool(_repullDoneKey, true);
     }
   }
 
   /// Orders (with their item snapshots incl. photos). Orders older than
   /// 1 month are not pulled anymore - history is retained for a month.
+  ///
+  /// One incomplete or failing order must never block the rest: it is
+  /// SKIPPED (recorded in the retry queue, the cursor moves past it) and
+  /// the orders behind it still pull. The skipped order is retried from
+  /// the queue on the next pull, even though the cursor has moved on.
   Future<bool> _pullOrders(
     CollectionReference<Map<String, dynamic>> col,
     SharedPreferences prefs,
-    bool fullRepull,
-  ) async {
+    bool fullRepull, {
+    bool legacy = false,
+  }) async {
     try {
-      final start = fullRepull ? null : _readPullCursor(prefs, _orderCursorKey);
-      _PullCursor? lastApplied;
-      var hadFailure = false;
-      var incomplete = false;
-      final historyCutoff =
-          DateTime.now().millisecondsSinceEpoch - 31 * 24 * 3600 * 1000;
-
-      while (true) {
-        final snap = await _pullPageQuery(
-          col, fullRepull, lastApplied ?? start, _orderPageSize,
-        ).get(const GetOptions(source: Source.server));
-        if (snap.docs.isEmpty) break;
-        for (final d in snap.docs) {
-          final data = d.data();
-          final created = ((data['createdAt'] as num?) ?? 0).toInt();
-          final cursor = _PullCursor(_syncedAtUs(data), d.id);
-          if (created < historyCutoff) {
-            lastApplied = cursor; // intentionally expired from history
-            continue;
-          }
-          try {
-            final itemsSnap = await d.reference
-                .collection('items')
-                .get(const GetOptions(source: Source.server));
-            final want = ((data['itemsCount'] as num?) ?? 0).toInt();
-            if (itemsSnap.docs.length < want) {
-              // Item chunks are still being written (or a crash cut them
-              // short). Keep the cursor BEHIND this order and retry it
-              // on the next pull instead of skipping it forever.
-              incomplete = true;
-              break;
-            }
-            final items = itemsSnap.docs
-                .map((it) => _orderItemDocToLocal(it.data()))
-                .toList();
-            final changed = await LocalDb.I.upsertOrderRemote(
-                _orderDocToLocal(d.id, data), items);
-            if (changed) dataRevision++;
-            lastApplied = cursor;
-          } catch (e, s) {
-            hadFailure = true;
-            await _report('order', d.id, e, s);
-            break; // keep the cursor BEHIND the failing doc
-          }
-        }
-        if (hadFailure || incomplete || snap.docs.length < _orderPageSize) {
-          break;
-        }
+      if (!fullRepull && !legacy) {
+        // Clear old debt first: the orders skipped by earlier pulls.
+        await _retrySkippedOrders(col, prefs);
       }
-
-      if (!hadFailure &&
-          !incomplete &&
-          lastApplied != null &&
-          (start == null || _cursorAfter(lastApplied, start))) {
-        await _writePullCursor(prefs, _orderCursorKey, lastApplied);
-      }
-      return !hadFailure && !incomplete;
+      return await _pullOrdersPass(col, prefs, fullRepull, legacy);
     } catch (e, s) {
       await _reportStage('pull orders', e, s);
       return false;
     }
+  }
+
+  /// Applies one pulled order doc (fetches its item subcollection and
+  /// upserts it locally). Returns [_OrderApplyResult.incomplete] when the
+  /// remote push is still mid-flight (fewer item docs than `itemsCount`)
+  /// so the caller can skip and retry it later. Throws on real failures.
+  Future<_OrderApplyResult> _applyPulledOrder(
+      DocumentSnapshot<Map<String, dynamic>> d) async {
+    // Query results always carry data; the retry path guards the
+    // no-data case before calling.
+    final data = d.data()!;
+    final itemsSnap = await d.reference
+        .collection('items')
+        .get(const GetOptions(source: Source.server));
+    final want = ((data['itemsCount'] as num?) ?? 0).toInt();
+    if (itemsSnap.docs.length < want) return _OrderApplyResult.incomplete;
+    final items =
+        itemsSnap.docs.map((it) => _orderItemDocToLocal(it.data())).toList();
+    final changed = await LocalDb.I.upsertOrderRemote(
+        _orderDocToLocal(d.id, data), items);
+    if (changed) dataRevision++;
+    return _OrderApplyResult.applied;
+  }
+
+  /// Retries the orders skipped by earlier pulls (cursor already past
+  /// them) by fetching each document by id. A read error (offline) keeps
+  /// the id queued without burning an attempt.
+  Future<void> _retrySkippedOrders(
+    CollectionReference<Map<String, dynamic>> col,
+    SharedPreferences prefs,
+  ) async {
+    final queue = OrderRetryQueue.decode(prefs.getString(OrderRetryQueue.storeKey));
+    if (queue.isEmpty) return;
+    var changed = false;
+    for (final id in queue.ids.toList()) {
+      try {
+        final snap =
+            await col.doc(id).get(const GetOptions(source: Source.server));
+        final result = !snap.exists || snap.data() == null
+            ? _OrderApplyResult.applied // gone remotely - stop retrying
+            : await _applyPulledOrder(snap);
+        if (result == _OrderApplyResult.applied) {
+          changed = queue.recordSuccess(id) || changed;
+        } else {
+          changed = queue.recordSkip(id) || changed;
+        }
+      } catch (e, s) {
+        await _report('order', id, e, s);
+        // keep it queued for the next pull
+      }
+    }
+    if (changed) {
+      await prefs.setString(OrderRetryQueue.storeKey, queue.encode());
+    }
+  }
+
+  Future<bool> _pullOrdersPass(
+    CollectionReference<Map<String, dynamic>> col,
+    SharedPreferences prefs,
+    bool fullRepull,
+    bool legacy,
+  ) async {
+    final cursorKey = legacy ? _orderLegacyCursorKey : _orderCursorKey;
+    final start = fullRepull ? null : _readPullCursor(prefs, cursorKey);
+    final queue = OrderRetryQueue.decode(prefs.getString(OrderRetryQueue.storeKey));
+    var queueChanged = false;
+    PullCursor? lastApplied;
+    final historyCutoff =
+        DateTime.now().millisecondsSinceEpoch - 31 * 24 * 3600 * 1000;
+
+    while (true) {
+      final snap = await _pullPageQuery(
+        col,
+        fullRepull,
+        lastApplied ?? start,
+        _orderPageSize,
+        legacy: legacy,
+      ).get(const GetOptions(source: Source.server));
+      if (snap.docs.isEmpty) break;
+      for (final d in snap.docs) {
+        final data = d.data();
+        final created = ((data['createdAt'] as num?) ?? 0).toInt();
+        final cursor = PullCursor(_docCursorUs(legacy, data), d.id);
+        if (created < historyCutoff) {
+          lastApplied = cursor; // intentionally expired from history
+          if (queue.recordSuccess(d.id)) queueChanged = true;
+          continue;
+        }
+        try {
+          if (await _applyPulledOrder(d) == _OrderApplyResult.applied) {
+            if (queue.recordSuccess(d.id)) queueChanged = true;
+          } else {
+            // Item chunks are still being written (or a crash cut them
+            // short). Skip this order NOW so the ones behind it still
+            // pull, and retry it from the queue on the next pull.
+            if (queue.recordSkip(d.id)) queueChanged = true;
+          }
+        } catch (e, s) {
+          await _report('order', d.id, e, s);
+          // Skip the failing order, keep pulling the rest; it is
+          // retried from the queue on the next pull.
+          if (queue.recordSkip(d.id)) queueChanged = true;
+        }
+        // The cursor ALWAYS advances past this document - a bad order
+        // no longer wedges the whole pull behind itself.
+        lastApplied = cursor;
+      }
+      if (snap.docs.length < _orderPageSize) break;
+    }
+
+    if (lastApplied != null &&
+        (start == null || _cursorAfter(lastApplied, start))) {
+      await _writePullCursor(prefs, cursorKey, lastApplied);
+    }
+    if (queueChanged) {
+      await prefs.setString(OrderRetryQueue.storeKey, queue.encode());
+    }
+    return true;
   }
 
   Future<bool> _pullCollection(
@@ -809,16 +942,18 @@ class SyncService extends ChangeNotifier {
     String prefKey,
     Future<void> Function(String id, Map<String, dynamic> data) apply,
     SharedPreferences prefs,
-    bool fullRepull,
-  ) async {
+    bool fullRepull, {
+    bool legacy = false,
+  }) async {
     try {
       final start = fullRepull ? null : _readPullCursor(prefs, prefKey);
-      _PullCursor? lastApplied;
+      PullCursor? lastApplied;
       var hadFailure = false;
 
       while (true) {
         final snap = await _pullPageQuery(
           col, fullRepull, lastApplied ?? start, _pullPageSize,
+          legacy: legacy,
         ).get(const GetOptions(source: Source.server));
         if (snap.docs.isEmpty) break;
         for (final d in snap.docs) {
@@ -826,7 +961,7 @@ class SyncService extends ChangeNotifier {
           try {
             await apply(d.id, data);
             dataRevision++; // HomeShell reloads only when this changes
-            lastApplied = _PullCursor(_syncedAtUs(data), d.id);
+            lastApplied = PullCursor(_docCursorUs(legacy, data), d.id);
           } catch (e, s) {
             hadFailure = true;
             await _report(entity, d.id, e, s);
