@@ -34,7 +34,7 @@ class _SubscriptionGateState extends State<SubscriptionGate>
   /// no offline grace is granted (the vendor must reconnect).
   static const Duration _clockSkew = Duration(minutes: 5);
 
-  bool _checking = true;
+  bool _checking = false; // v2: NO startup spinner - the child shows now
   bool _allowed = true;
   Map<String, dynamic>? _account;
   String? _blockReason;
@@ -57,7 +57,7 @@ class _SubscriptionGateState extends State<SubscriptionGate>
     // Coming back from the background: re-check with the server so a
     // renewal made on the web console takes effect quickly. SILENTLY -
     // never show the spinner again (see _check).
-    if (state == AppLifecycleState.resumed) _check(silent: true);
+    if (state == AppLifecycleState.resumed) _check();
   }
 
   void _deny(String reason) {
@@ -117,17 +117,28 @@ class _SubscriptionGateState extends State<SubscriptionGate>
 
   /// Re-checks the subscription.
   ///
-  /// [silent] (app resume): NO spinner, and NO setState while the result
-  /// is unchanged. Showing the spinner on resume used to unmount the
-  /// child (HomeShell), wiping the vendor's open screen, cart and scroll
-  /// positions on every app switch. The screen now only changes when the
-  /// account is genuinely blocked/expired (or newly allowed again).
-  Future<void> _check({bool silent = false}) async {
+  /// [showSpinner]: true ONLY for the manual "Check Again" button on
+  /// the blocked screen. Startup and resume checks NEVER show a spinner
+  /// (v2: the workspace is already visible and stays visible - the old
+  /// startup spinner used to block the app behind a full-screen
+  /// CircularProgressIndicator).
+  Future<void> _check({bool showSpinner = false}) async {
     if (!mounted) return;
-    if (!silent) setState(() => _checking = true);
+    if (showSpinner) setState(() => _checking = true);
     final auth = context.read<AuthProvider>();
+    // Startup can beat auth restore (the workspace opens on local data
+    // first). Wait briefly for the session to resolve instead of
+    // denying while the uid is still null.
+    var waited = 0;
+    while (auth.restoring && mounted && waited < 6000) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      waited += 150;
+      if (showSpinner && !mounted) return;
+    }
+    if (!mounted) return;
     final uid = auth.uid;
     if (uid == null) {
+      if (!showSpinner) return; // keep the current screen; gate re-checks on resume
       _deny('Not signed in.');
       return;
     }
@@ -170,7 +181,7 @@ class _SubscriptionGateState extends State<SubscriptionGate>
     }
 
     if (mounted) {
-      if (silent && allowed && _allowed && !_checking) {
+      if (!showSpinner && allowed && _allowed && !_checking) {
         // Silent resume re-check, nothing the user can see changed:
         // skip setState entirely so the running app's subtree (cart,
         // scroll, open order) is never touched. (A real block goes
@@ -199,7 +210,7 @@ class _SubscriptionGateState extends State<SubscriptionGate>
     return _BlockedView(
       account: _account,
       reason: _blockReason,
-      onRetry: _check,
+      onRetry: () => _check(showSpinner: true),
     );
   }
 }

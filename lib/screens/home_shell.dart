@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../app_theme.dart';
 import '../data/crash_reporter.dart';
 import '../data/device_session.dart';
+import '../data/image_store.dart';
 import '../data/pin_service.dart';
 import '../data/remote_config_service.dart';
 import '../data/sync_service.dart';
@@ -20,11 +21,11 @@ import '../widgets/error_boundary.dart';
 import '../widgets/pin_gate.dart';
 import 'catalog/catalog_screen.dart';
 import 'godown/godown_screen.dart';
-import 'godown/orders_screen.dart';
-import 'incoming_orders_screen.dart';
+import 'godown/orders_tab_screen.dart';
 
 /// Root of the signed-in app with bottom tabs: Catalog (order taking),
-/// Orders (pack pending orders) and Godown (shop staff tools).
+/// Orders (pack orders + Incoming web orders as segments) and Godown
+/// (shop staff tools).
 ///
 /// Tab visibility is controlled by REMOTE FEATURE FLAGS (Firebase Remote
 /// Config, changeable from the admin console without a new build) in
@@ -109,6 +110,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _lastRevision = SyncService.I.dataRevision;
     SyncService.I.attach(uid);
     SyncService.I.onSyncDone = _onSyncDone;
+    // One-time background migration: photos stored by older app
+    // versions are re-compressed to the v2 WhatsApp-level size (ONLY
+    // SHRINKS - files that already fit are never touched).
+    ImageStore.migrateOversized();
     // Live watch on inbound (customer web) orders - stream based, so
     // new orders appear instantly while the app is open.
     CrashReporter.guardSync(
@@ -167,18 +172,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final showGodown = context.watch<SettingsProvider>().showGodown && rc.godownEnabled;
     final inbound = context.watch<InboundProvider>();
 
-    // Build the visible tab list from the flags.
+    // Build the visible tab list from the flags. Incoming is NOT a tab:
+    // it lives as a segment INSIDE the Orders tab (OrdersTabScreen).
     final screens = <Widget>[
       const FeatureBoundary(feature: 'Catalog', child: CatalogScreen()),
       if (showOrders)
         const FeatureBoundary(
-          feature: 'Incoming',
-          child: PinGate(title: 'Incoming', child: IncomingOrdersScreen()),
-        ),
-      if (showOrders)
-        const FeatureBoundary(
           feature: 'Orders',
-          child: PinGate(title: 'Orders', child: OrdersScreen()),
+          child: PinGate(title: 'Orders', child: OrdersTabScreen()),
         ),
       if (showGodown)
         const FeatureBoundary(
@@ -194,21 +195,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       ),
       if (showOrders)
         NavigationDestination(
-          icon: _BadgeNavIcon(
-              icon: Icons.move_to_inbox_outlined,
-              selectedIcon: Icons.move_to_inbox,
-              count: inbound.newCount),
-          selectedIcon: _BadgeNavIcon(
-              icon: Icons.move_to_inbox_outlined,
-              selectedIcon: Icons.move_to_inbox,
-              count: inbound.newCount,
+          icon: _OrdersNavIcon(
+              pending: context.watch<OrdersProvider>().pendingCount,
+              incoming: inbound.newCount,
+              selected: false),
+          selectedIcon: _OrdersNavIcon(
+              pending: context.watch<OrdersProvider>().pendingCount,
+              incoming: inbound.newCount,
               selected: true),
-          label: 'Incoming',
-        ),
-      if (showOrders)
-        NavigationDestination(
-          icon: _OrdersNavIcon(pending: context.watch<OrdersProvider>().pendingCount, selected: false),
-          selectedIcon: _OrdersNavIcon(pending: context.watch<OrdersProvider>().pendingCount, selected: true),
           label: 'Orders',
         ),
       if (showGodown)
@@ -233,27 +227,27 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 }
 
-/// Any tab icon with a small red count badge (shared by Incoming and
-/// Orders so new items are visible from any tab).
-class _BadgeNavIcon extends StatelessWidget {
-  final IconData icon;
-  final IconData selectedIcon;
-  final int count;
+/// Orders tab icon with a small red badge counting BOTH segments:
+/// pending customer orders + new incoming web orders, so new work is
+/// visible from any tab.
+class _OrdersNavIcon extends StatelessWidget {
+  final int pending;
+  final int incoming;
   final bool selected;
-  const _BadgeNavIcon({
-    required this.icon,
-    required this.selectedIcon,
-    required this.count,
-    this.selected = false,
+  const _OrdersNavIcon({
+    required this.pending,
+    required this.incoming,
+    required this.selected,
   });
 
   @override
   Widget build(BuildContext context) {
+    final count = pending + incoming;
     return Stack(
       clipBehavior: Clip.none,
       children: [
         Icon(
-          selected ? selectedIcon : icon,
+          selected ? Icons.receipt_long : Icons.receipt_long_outlined,
           color: selected ? AppColors.onAccent : AppColors.textDim,
         ),
         if (count > 0)
@@ -270,50 +264,6 @@ class _BadgeNavIcon extends StatelessWidget {
               constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
               child: Text(
                 '$count',
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w900,
-                  color: Colors.black,
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-/// Orders tab icon with a small red pending-count badge, so new orders
-/// are visible from any tab.
-class _OrdersNavIcon extends StatelessWidget {
-  final int pending;
-  final bool selected;
-  const _OrdersNavIcon({required this.pending, required this.selected});
-
-  @override
-  Widget build(BuildContext context) {
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Icon(
-          selected ? Icons.receipt_long : Icons.receipt_long_outlined,
-          color: selected ? AppColors.onAccent : AppColors.textDim,
-        ),
-        if (pending > 0)
-          Positioned(
-            top: -6,
-            right: -8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1.5),
-              decoration: BoxDecoration(
-                color: AppColors.danger,
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(color: AppColors.surface, width: 1.5),
-              ),
-              constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
-              child: Text(
-                '$pending',
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontSize: 10.5,

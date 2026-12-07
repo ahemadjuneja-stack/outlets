@@ -16,8 +16,16 @@
     ],
     "rewrites": [
       {
+        "source": "/api/getCatalog",
+        "function": "getCatalog"
+      },
+      {
+        "source": "/api/submitOrder",
+        "function": "submitOrder"
+      },
+      {
         "source": "/c/**",
-        "destination": "/index.html"
+        "function": "catalogPage"
       }
     ]
   },

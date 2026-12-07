@@ -61,9 +61,10 @@ fix bugs. They are not used for advertising or sold to anyone.
 - Crash reports are retained by Firebase Crashlytics for up to 90 days.
 - When an account is deleted, the app removes the vendor's cloud documents
   and local database/photos, then deletes the Firebase Authentication user.
-- Shared catalog links expire automatically after 24 hours (a Firestore TTL
-  policy also cleans up expired link records); orders placed through them
-  stay with the vendor's order history.
+- Shared catalog links do NOT expire: a vendor's link stays valid until
+  they revoke or replace it; the catalog photos published for the link are
+  deleted from storage as soon as the link is revoked. Orders placed
+  through links stay with the vendor's order history.
 
 ## 6a. Customer orders via shared catalog links
 
@@ -79,8 +80,9 @@ places an order through such a link, the following applies:
 - Customers see only that vendor's public catalog (photos, names, prices,
   variants, stock state). Cost prices, purchase data, vendor notes and any
   other vendor's data are never exposed.
-- The link itself contains a random token, expires after **24 hours**, and
-  can be revoked by the vendor at any time.
+- The link itself contains a random token and does **not** expire - it
+  works until the vendor revokes it (or replaces it with a new link), and
+  can be revoked at any time.
 - Web requests are rate-limited per IP and per link; only hashed IP values
   are used for the counters, never the raw address.
 

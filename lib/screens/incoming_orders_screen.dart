@@ -14,8 +14,12 @@ import '../../widgets/common.dart';
 /// "CITY - SHOP NAME" on one line, date + time below, status chip.
 /// Tap for the full order view with Accept / Reject:
 ///   - Accept imports it as a normal order (packable in the Orders
-///     tab, synced to every device - imported exactly once).
+///     segment of the Orders tab, synced to every device - imported
+///     exactly once).
 ///   - Reject keeps it in the list as rejected.
+///
+/// EMBEDDED: rendered INSIDE the Orders tab (Orders | Incoming segment,
+/// see OrdersTabScreen) - no Scaffold/AppBar of its own.
 class IncomingOrdersScreen extends StatefulWidget {
   const IncomingOrdersScreen({super.key});
 
@@ -32,41 +36,38 @@ class _IncomingOrdersScreenState extends State<IncomingOrdersScreen> {
     final filtered =
         _showNewOnly ? inbound.orders.where((o) => o.isNew).toList() : inbound.orders;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Incoming Orders')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-            child: Row(
-              children: [
-                _chip('New', true, inbound.newCount),
-                const SizedBox(width: 10),
-                _chip('All', false, inbound.orders.length),
-                const Spacer(),
-                const Text(
-                  'from shared catalog links',
-                  style: TextStyle(fontSize: 12, color: AppColors.textDim),
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+          child: Row(
+            children: [
+              _chip('New', true, inbound.newCount),
+              const SizedBox(width: 10),
+              _chip('All', false, inbound.orders.length),
+              const Spacer(),
+              const Text(
+                'from your catalog link',
+                style: TextStyle(fontSize: 12, color: AppColors.textDim),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: filtered.isEmpty
+              ? const EmptyState(
+                  icon: Icons.share_outlined,
+                  title: 'No incoming orders yet',
+                  subtitle:
+                      'Share your catalog link from the Godown tab.\nCustomers order without any login - orders land here.',
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: filtered.length,
+                  itemBuilder: (_, i) => _tile(filtered[i]),
                 ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: filtered.isEmpty
-                ? const EmptyState(
-                    icon: Icons.share_outlined,
-                    title: 'No incoming orders yet',
-                    subtitle:
-                        'Share your catalog link from Settings.\nCustomers order without any login - orders land here.',
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: filtered.length,
-                    itemBuilder: (_, i) => _tile(filtered[i]),
-                  ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 

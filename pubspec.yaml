@@ -67,6 +67,10 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  # Tests only: real pure-Dart JPEG codec so the WhatsApp-level photo
+  # size targets are verified against ACTUAL encoded bytes on the host
+  # VM (flutter_image_compress needs a platform channel it does not have).
+  image: ^4.2.0
   # Host (VM) SQLite for the database integrity tests - no emulator
   # needed; LocalDb runs against a real sqlite3 file via sqflite ffi.
   sqflite_common_ffi: ^2.3.0

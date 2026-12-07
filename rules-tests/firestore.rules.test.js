@@ -716,24 +716,28 @@ test('15. OLD VENDORS NOT BLOCKED: existing accounts without a claim keep workin
 
 
 // ===================================================================
-// Share catalog links + inbound orders (customer web feature)
+// The vendor's SINGLE catalog link + inbound orders (customer web)
 //
-// Documents under shareLinks/ and inboundOrders/ are created by Cloud
-// Functions ONLY (Admin SDK, bypassing rules). Token expiry, revocation,
-// other-vendor link access and the server-side total are enforced in the
-// FUNCTIONS and unit-tested in functions/test/*.test.js; these emulator
-// tests cover what the RULES enforce: no client create/write for links,
-// owner-only reads, and the narrow status-only update for inbound orders.
+// Documents under shareLink/, shareTokens/, shareCleanupQueue/ and
+// inboundOrders/ are created by Cloud Functions ONLY (Admin SDK,
+// bypassing rules). Revocation, other-vendor link access and the
+// server-side total are enforced in the FUNCTIONS and unit-tested in
+// functions/test/*.test.js; these emulator tests cover what the RULES
+// enforce: no client create/write for the link, owner-only reads, no
+// customer access to the token index / cleanup queue, and the narrow
+// status-only update for inbound orders.
 // ===================================================================
 
 function shareLinkDoc(overrides = {}) {
   return {
+    slug: 'bansri-novelty',
+    token: 'bansri-novelty-' + 'a'.repeat(32),
     salt: 'a'.repeat(32),
     tokenHash: 'b'.repeat(64),
     createdAt: Date.now(),
-    expiresAt: Date.now() + 24 * 3600 * 1000,
-    revokedAt: null,
+    revokedAt: null, // NO expiresAt - the link does not expire
     orderCount: 0,
+    storageCleanedAt: null,
     ...overrides,
   };
 }
@@ -763,39 +767,73 @@ async function seedWithRulesDisabled(path, data) {
   });
 }
 
-test('10a. NO client (not even the owner) can create a share link', async () => {
+test('10a. NO client (not even the owner) can create the share link', async () => {
   await assertFails(
-    owner().firestore().doc(own('shareLinks/lnk_1')).set(shareLinkDoc()),
+    owner().firestore().doc(own('shareLink/main')).set(shareLinkDoc()),
   );
   await assertFails(
-    otherVendor().firestore().doc(foreign('shareLinks/lnk_1')).set(shareLinkDoc()),
+    otherVendor().firestore().doc(foreign('shareLink/main')).set(shareLinkDoc()),
   );
   await assertFails(
-    anonymous().firestore().doc(own('shareLinks/lnk_1')).set(shareLinkDoc()),
+    anonymous().firestore().doc(own('shareLink/main')).set(shareLinkDoc()),
   );
 });
 
-test('10b. owner can READ their share links, others cannot', async () => {
-  await seedWithRulesDisabled(own('shareLinks/lnk_1'), shareLinkDoc());
-  await assertSucceeds(owner().firestore().doc(own('shareLinks/lnk_1')).get());
-  await assertFails(otherVendor().firestore().doc(own('shareLinks/lnk_1')).get());
-  await assertFails(anonymous().firestore().doc(own('shareLinks/lnk_1')).get());
-  await assertSucceeds(admin().firestore().doc(own('shareLinks/lnk_1')).get());
+test('10b. ONLY the owner can READ their single share link', async () => {
+  await seedWithRulesDisabled(own('shareLink/main'), shareLinkDoc());
+  await assertSucceeds(owner().firestore().doc(own('shareLink/main')).get());
+  await assertFails(otherVendor().firestore().doc(own('shareLink/main')).get());
+  await assertFails(anonymous().firestore().doc(own('shareLink/main')).get());
+  await assertSucceeds(admin().firestore().doc(own('shareLink/main')).get());
 });
 
-test('10c. owner CANNOT update or delete a share link (revocation is function-only)', async () => {
-  await seedWithRulesDisabled(own('shareLinks/lnk_1'), shareLinkDoc());
+test('10c. owner CANNOT update or delete the share link (revoke is function-only)', async () => {
+  await seedWithRulesDisabled(own('shareLink/main'), shareLinkDoc());
   await assertFails(
-    owner().firestore().doc(own('shareLinks/lnk_1')).update({ revokedAt: Date.now() }),
+    owner().firestore().doc(own('shareLink/main')).update({ revokedAt: Date.now() }),
   );
-  await assertFails(owner().firestore().doc(own('shareLinks/lnk_1')).delete());
+  await assertFails(owner().firestore().doc(own('shareLink/main')).delete());
 });
 
 test('10d. no client can touch a foreign vendor\'s share link', async () => {
-  await seedWithRulesDisabled(foreign('shareLinks/lnk_1'), shareLinkDoc());
-  await assertFails(owner().firestore().doc(foreign('shareLinks/lnk_1')).get());
+  await seedWithRulesDisabled(foreign('shareLink/main'), shareLinkDoc());
+  await assertFails(owner().firestore().doc(foreign('shareLink/main')).get());
   await assertFails(
-    owner().firestore().doc(foreign('shareLinks/lnk_1')).update({ revokedAt: 1 }),
+    owner().firestore().doc(foreign('shareLink/main')).update({ revokedAt: 1 }),
+  );
+});
+
+test('10e. the public token index (shareTokens) is untouchable by ANY client', async () => {
+  // The customer resolves their URL through the FUNCTIONS, never by
+  // reading Firestore directly - not even a read is allowed here.
+  await seedWithRulesDisabled('shareTokens/' + 'b'.repeat(64), { uid: 'vendor1', createdAt: 1 });
+  await assertFails(
+    anonymous().firestore().doc('shareTokens/' + 'b'.repeat(64)).get(),
+  );
+  await assertFails(
+    owner().firestore().doc('shareTokens/' + 'b'.repeat(64)).get(),
+  );
+  await assertFails(
+    anonymous().firestore().doc('shareTokens/' + 'c'.repeat(64)).set({ uid: 'x' }),
+  );
+  await assertFails(
+    admin().firestore().doc('shareTokens/' + 'c'.repeat(64)).set({ uid: 'x' }),
+  );
+});
+
+test('10f. the Storage-cleanup queue (shareCleanupQueue) is untouchable by ANY client', async () => {
+  await assertFails(
+    anonymous().firestore().doc('shareCleanupQueue/salt1').set({ uid: 'x', salt: 'salt1' }),
+  );
+  await assertFails(
+    owner().firestore().doc('shareCleanupQueue/salt1').set({ uid: 'x', salt: 'salt1' }),
+  );
+  await seedWithRulesDisabled('shareCleanupQueue/salt1', { uid: 'v', salt: 'salt1', queuedAt: 1 });
+  await assertFails(
+    anonymous().firestore().doc('shareCleanupQueue/salt1').get(),
+  );
+  await assertFails(
+    owner().firestore().doc('shareCleanupQueue/salt1').delete(),
   );
 });
 

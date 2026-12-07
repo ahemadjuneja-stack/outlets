@@ -434,20 +434,20 @@ service cloud.firestore {
         }
       }
 
-      // ---------- share catalog links (Cloud Functions only) ----------
-      // vendors/{uid}/shareLinks/{linkId} { tokenHash, salt, createdAt,
-      // expiresAt = createdAt+24h, revokedAt, orderCount }.
+      // ---------- the vendor's SINGLE catalog link (v2) ----------
+      // vendors/{uid}/shareLink/main { slug, token, tokenHash, salt,
+      // createdAt, revokedAt, orderCount, storageCleanedAt }.
+      // EXACTLY ONE link per vendor and NO EXPIRY: it works until the
+      // vendor revokes or regenerates it (both via Cloud Functions).
       // Documents are created and written ONLY by Cloud Functions
-      // (Admin SDK bypasses rules): the token is 128-bit crypto-random
-      // and Firestore stores ONLY its SHA-256 hash, so even a full
-      // database read cannot resurrect a working link.
-      // The vendor may READ their own links (Settings -> Share catalog
-      // link) - revoking goes through the revokeShareLink callable,
-      // which stamps revokedAt server-side.
-      match /shareLinks/{linkId} {
+      // (Admin SDK bypasses rules). The raw token is stored here so the
+      // vendor can re-read their link URL from any device; the doc is
+      // owner-only readable and the PUBLIC index shareTokens/{sha256}
+      // stores no raw secret.
+      match /shareLink/{docId} {
         allow read: if isOwner(vendorId) || isAdmin();
         // Functions only: no client (not even the owner) can create,
-        // update or delete a share link directly.
+        // update or delete the share link directly.
         allow write: if false;
       }
 
@@ -536,6 +536,23 @@ service cloud.firestore {
     // IP / token counters). No client - authenticated or not - can
     // read or write them.
     match /shareRateLimits/{key} {
+      allow read, write: if false;
+    }
+
+    // ---------- public token -> vendor index (functions only) ----------
+    // shareTokens/{sha256(token)} { uid, createdAt }: the catalogPage /
+    // getCatalog / submitOrder functions resolve a customer URL with
+    // TWO PLAIN GETs (this doc -> vendors/{uid}/shareLink/main). No
+    // collection-group query, no index. Clients get NOTHING here - a
+    // leaked hash cannot be turned back into a token.
+    match /shareTokens/{hash} {
+      allow read, write: if false;
+    }
+
+    // ---------- Storage-cleanup retry queue (functions only) ----------
+    // revokeLink queues a failed share/{salt}/ deletion here; the
+    // hourly cleanupShareStorage sweep retries and deletes the entry.
+    match /shareCleanupQueue/{salt} {
       allow read, write: if false;
     }
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
 import 'data/app_check_service.dart';
@@ -36,27 +37,38 @@ Future<void> main() async {
     installErrorWidgetBuilder();
 
     // Load local settings (e.g. Show Price - OFF by default) before the UI
-    // is built so no field flashes on screen.
+    // is built so no field flashes on screen. This also warms up the
+    // SharedPreferences instance, so the cached-session check below is a
+    // synchronous read.
     await SettingsProvider.I.load();
     // PIN gate state (only a boolean + hash are read here).
     await PinService.I.load();
-    runApp(const OutletApp());
+    // Cached session - known BEFORE the first frame, so a returning
+    // vendor lands straight in their workspace (offline-first) and only
+    // a truly fresh install sees the brand placeholder (once, no
+    // spinner). Firebase + auth restore run in the BACKGROUND.
+    final prefs = await SharedPreferences.getInstance();
+    final cachedUid = prefs.getString('cached_uid');
+    runApp(OutletApp(cachedUid: cachedUid));
   }, reportZoneError);
 }
 
 class OutletApp extends StatefulWidget {
-  const OutletApp({super.key});
+  final String? cachedUid;
+
+  const OutletApp({super.key, this.cachedUid});
 
   @override
   State<OutletApp> createState() => _OutletAppState();
 }
 
 class _OutletAppState extends State<OutletApp> {
-  bool _firebaseReady = false;
-
   @override
   void initState() {
     super.initState();
+    // Signals AuthProvider.restore() to wait for Firebase - MUST be set
+    // before the first provider build, synchronously here.
+    AuthProvider.beginFirebaseInit();
     _initFirebase();
   }
 
@@ -75,7 +87,9 @@ class _OutletAppState extends State<OutletApp> {
     // Remote Config / feature flags - runs on defaults when offline.
     await CrashReporter.guard('remote-config',
         () => RemoteConfigService.I.init());
-    if (mounted) setState(() => _firebaseReady = true);
+    // Unblocks AuthProvider.restore() (it ran long ago - the user has
+    // been looking at their workspace the whole time).
+    AuthProvider.markFirebaseReady();
   }
 
   @override
@@ -102,12 +116,24 @@ class _OutletAppState extends State<OutletApp> {
     );
   }
 
+  /// v2 offline-first startup. There is NO SplashScreen and NO spinner
+  /// at app open:
+  ///   - A returning vendor (cached session) is rendered straight into
+  ///     SubscriptionGate > HomeShell on their LOCAL database while
+  ///     Firebase/auth restore complete in the background.
+  ///   - A fresh install (no cached session) sees the minimal brand
+  ///     placeholder exactly once, then the login screen.
+  /// The verify-email / profile gates still apply - they just resolve a
+  /// moment later, when restore() finishes.
   Widget _root() {
-    if (!_firebaseReady) return const SplashScreen();
     return _OTABootstrap(
       child: Consumer<AuthProvider>(
         builder: (context, auth, _) {
-          if (auth.restoring) return const SplashScreen();
+          if (auth.restoring) {
+            return widget.cachedUid != null
+                ? SubscriptionGate(child: const HomeShell())
+                : const _FirstLaunchPlaceholder();
+          }
           if (!auth.loggedIn) return const LoginScreen();
           // Fake-email lockout for EMAIL/PASSWORD sign-ups only: an
           // account whose email is not verified cannot pass this gate -
@@ -157,8 +183,12 @@ class _OTABootstrapState extends State<_OTABootstrap> {
   Widget build(BuildContext context) => widget.child;
 }
 
-class SplashScreen extends StatelessWidget {
-  const SplashScreen({super.key});
+/// Shown ONLY on a fresh install (no cached session) while the auth
+/// state restores in the background - the one-time minimal placeholder.
+/// Deliberately NO spinner: the brand appears and the next screen takes
+/// over the moment restore() resolves (usually the login screen).
+class _FirstLaunchPlaceholder extends StatelessWidget {
+  const _FirstLaunchPlaceholder();
 
   @override
   Widget build(BuildContext context) {
@@ -173,12 +203,6 @@ class SplashScreen extends StatelessWidget {
             const AnimatedCloud(height: 118),
             const SizedBox(height: 26),
             const OutletLogo(height: 58),
-            const SizedBox(height: 44),
-            const SizedBox(
-              width: 26,
-              height: 26,
-              child: CircularProgressIndicator(color: AppColors.accent, strokeWidth: 3),
-            ),
           ],
         ),
       ),

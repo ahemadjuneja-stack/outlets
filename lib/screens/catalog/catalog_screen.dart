@@ -8,7 +8,6 @@ import '../../state/catalog_provider.dart';
 import '../../widgets/common.dart';
 import '../settings_screen.dart';
 import 'product_detail_screen.dart';
-import 'product_search_screen.dart';
 
 /// Catalog tab - Pinterest-style photo grid.
 ///   Level 1: Categories      (16:9 wide tiles with a name label)
@@ -72,13 +71,6 @@ class _CatalogScreenState extends State<CatalogScreen> {
             : IconButton(icon: const Icon(Icons.arrow_back), onPressed: _goUp),
         actions: [
           const SyncPill(),
-          IconButton(
-            tooltip: 'Search products',
-            icon: const Icon(Icons.search),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const ProductSearchScreen()),
-            ),
-          ),
           // Small Settings button (Show Price / Show Godown toggles).
           IconButton(
             tooltip: 'Settings',

@@ -31,7 +31,11 @@ function makeCreateShareLink({ db, bucket, now }) {
         'Your subscription is inactive. Renew it to share your catalog.',
       );
     }
-    return share.createLink({ db, bucket, uid, now: t });
+    // data.regenerate == true -> revoke the old link first and create a
+    // fresh one ("Create new link"). Without it an active link is
+    // REUSED - the vendor always gets the SAME URL back.
+    const regenerate = request.data && request.data.regenerate === true;
+    return share.createOrGetLink({ db, bucket, uid, now: t, regenerate });
   };
 }
 
@@ -41,13 +45,12 @@ function makeRevokeShareLink({ db, bucket, now }) {
     if (!uid) {
       throw new admin.https.HttpsError('unauthenticated', 'Sign in first.');
     }
-    const linkId = request.data && request.data.linkId;
-    if (!linkId || typeof linkId !== 'string' || linkId.length > 64) {
-      throw new admin.https.HttpsError('invalid-argument', 'Missing link id.');
-    }
+    // Single-link model: no link id needed - the vendor's ONE link at
+    // vendors/{uid}/shareLink/main is revoked. (A stale linkId argument
+    // from an old app build is ignored.)
     try {
-      await share.revokeLink({ db, bucket, uid, linkId, now: now() });
-      return { ok: true };
+      const res = await share.revokeLink({ db, bucket, uid, now: now() });
+      return res;
     } catch (err) {
       if (err.code === 'not-found') {
         throw new admin.https.HttpsError('not-found', 'Link not found.');

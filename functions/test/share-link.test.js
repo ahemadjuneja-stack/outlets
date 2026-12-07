@@ -1,9 +1,10 @@
 'use strict';
 
-// Integration-style tests for the share-link business logic and the
-// HTTP handlers, run against the in-memory fake Firestore. These cover
-// the real acceptance scenarios: token expiry, revoke, server-side
-// totals, validation, idempotency and rate limits.
+// Integration-style tests for the SINGLE-LINK (v2) share business logic
+// and the HTTP handlers, run against the in-memory fake Firestore. These
+// cover the real acceptance scenarios: create once / reuse forever /
+// regenerate on demand, NO EXPIRY anywhere, revoke, server-side totals,
+// validation, idempotency and rate limits.
 
 const { FakeFirestore, FakeBucket } = require('./helpers/fake-firestore');
 const share = require('../src/share');
@@ -12,6 +13,10 @@ const tokens = require('../src/tokens');
 const http = require('../src/http');
 
 const NOW = 1765000000000; // fixed clock
+
+// A stable 32-hex suffix so the slug token is deterministic.
+const HEX32 = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6';
+const TOKEN = `bansri-novelty-${HEX32}`;
 
 function makeRes() {
   const res = {
@@ -24,17 +29,19 @@ function makeRes() {
   return res;
 }
 
-async function seedLink(db, { uid = 'v1', token = 'tok123', revoked = false, expired = false, orderCount = 0 } = {}) {
-  const linkId = 'lnk_1';
-  await db.doc(`vendors/${uid}/shareLinks/${linkId}`).set({
-    salt: 'salt1',
+async function seedLink(db, { uid = 'v1', token = TOKEN, revoked = false, orderCount = 0 } = {}) {
+  await db.doc(`vendors/${uid}/shareLink/main`).set({
+    slug: 'bansri-novelty',
+    token,
     tokenHash: tokens.hashToken(token),
+    salt: 'salt1',
     createdAt: NOW - 1000,
-    expiresAt: expired ? NOW - 1 : NOW + 12 * 3600 * 1000,
     revokedAt: revoked ? NOW - 500 : null,
     orderCount,
+    storageCleanedAt: null,
   });
-  return linkId;
+  await db.doc(`shareTokens/${tokens.hashToken(token)}`)
+    .set({ uid, createdAt: NOW - 1000 });
 }
 
 async function seedCatalog(db, uid) {
@@ -54,7 +61,7 @@ async function seedCatalog(db, uid) {
 }
 
 const orderBody = (over = {}) => ({
-  token: 'tok123',
+  token: TOKEN,
   name: 'Ramesh',
   shop: 'Bansri Novelty',
   city: 'Anjar',
@@ -66,81 +73,180 @@ const orderBody = (over = {}) => ({
   ...over,
 });
 
-describe('share links', () => {
-  test('createLink stores ONLY the token hash (never the raw token)', async () => {
+describe('single link creation (v2)', () => {
+  test('createOrGetLink builds a SLUG token and ONE doc at shareLink/main', async () => {
     const db = new FakeFirestore();
     const bucket = new FakeBucket('my-bucket');
     await seedCatalog(db, 'v1');
-    const link = await share.createLink({ db, bucket, uid: 'v1', now: NOW });
-    expect(link.token).toMatch(/^[0-9a-f]{32}$/);
-    expect(link.expiresAtMs).toBe(NOW + 24 * 3600 * 1000);
+    const link = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
 
-    const stored = db.docs.get(`vendors/v1/shareLinks/${link.linkId}`);
+    // "<shop-slug>-<32 hex>" - professional and unguessable.
+    expect(link.token).toMatch(/^bansri-novelty-[0-9a-f]{32}$/);
+    expect(link.reused).toBe(false);
+    expect(link.revokedAt).toBeNull();
+
+    const stored = db.docs.get('vendors/v1/shareLink/main');
     expect(stored.tokenHash).toBe(tokens.hashToken(link.token));
-    expect(stored.tokenHash).not.toBe(link.token);
-    expect(JSON.stringify(stored)).not.toContain(link.token); // raw token nowhere
-    expect(stored.orderCount).toBe(0);
+    expect(stored.slug).toBe('bansri-novelty');
+    expect(stored.salt).toMatch(/^[0-9a-f]{32}$/);
+    expect(stored.createdAt).toBe(NOW);
     expect(stored.revokedAt).toBeNull();
+    // NO EXPIRY anywhere: no expiresAt field exists.
+    expect('expiresAt' in stored).toBe(false);
+
+    // The public index maps hash -> uid (no raw token in it).
+    const idx = db.docs.get(`shareTokens/${tokens.hashToken(link.token)}`);
+    expect(idx).toEqual({ uid: 'v1', createdAt: NOW });
+    expect(JSON.stringify(idx)).not.toContain(link.token);
   });
 
-  test('createLink publishes thumbnails to an unguessable Storage path', async () => {
+  test('an ACTIVE link is always REUSED - same token, no new Storage files', async () => {
     const db = new FakeFirestore();
     const bucket = new FakeBucket('my-bucket');
     await seedCatalog(db, 'v1');
-    const link = await share.createLink({ db, bucket, uid: 'v1', now: NOW });
-    const key = [...bucket.files.keys()].find((k) => k.includes('prod_p1.jpg'));
-    expect(key).toMatch(/^share\/[0-9a-f]{32}\/prod_p1\.jpg$/);
-    // p2 has no photo -> nothing published for it.
-    expect([...bucket.files.keys()].some((k) => k.includes('prod_p2'))).toBe(false);
+    const first = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
+    const filesAfterCreate = bucket.files.size;
+
+    // Much later (a year), from ANOTHER device - still the SAME link.
+    const second = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW + 365 * 24 * 3600 * 1000 });
+    expect(second.reused).toBe(true);
+    expect(second.token).toBe(first.token);
+    expect(second.createdAt).toBe(first.createdAt);
+    // No new thumbnails published on reuse (fast path).
+    expect(bucket.files.size).toBe(filesAfterCreate);
   });
 
-  test('findLinkByToken resolves a token across vendors via hash only', async () => {
+  test('regenerate revokes the old link first, then creates a fresh one', async () => {
+    const db = new FakeFirestore();
+    const bucket = new FakeBucket('my-bucket');
+    await seedCatalog(db, 'v1');
+    const first = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
+    const oldSalt = db.docs.get('vendors/v1/shareLink/main').salt;
+
+    const second = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW + 1000, regenerate: true });
+    expect(second.reused).toBe(false);
+    expect(second.token).not.toBe(first.token);
+    expect(second.token).toMatch(/^bansri-novelty-[0-9a-f]{32}$/);
+
+    // The OLD token is dead: its index entry is gone, the old link doc
+    // was replaced, the old Storage folder deleted, the new salt differs.
+    expect(await share.findLinkByToken(db, first.token)).toBeNull();
+    expect(db.docs.has(`shareTokens/${tokens.hashToken(first.token)}`)).toBe(false);
+    expect([...bucket.files.keys()].some((k) => k.startsWith(`share/${oldSalt}/`))).toBe(false);
+    const newSalt = db.docs.get('vendors/v1/shareLink/main').salt;
+    expect(newSalt).not.toBe(oldSalt);
+    expect([...bucket.files.keys()].some((k) => k.startsWith(`share/${newSalt}/`))).toBe(true);
+  });
+
+  test('a REVOKED link is replaced (not reused) on the next create', async () => {
+    const db = new FakeFirestore();
+    const bucket = new FakeBucket('my-bucket');
+    await seedCatalog(db, 'v1');
+    const first = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
+    await share.revokeLink({ db, bucket, uid: 'v1', now: NOW + 10 });
+
+    const next = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW + 20 });
+    expect(next.reused).toBe(false);
+    expect(next.token).not.toBe(first.token);
+    expect(await share.findLinkByToken(db, first.token)).toBeNull();
+    expect(db.docs.get('vendors/v1/shareLink/main').revokedAt).toBeNull();
+  });
+
+  test('slugifyBusinessName: professional slugs from messy names', () => {
+    expect(share.slugifyBusinessName('Bansri Novelty')).toBe('bansri-novelty');
+    expect(share.slugifyBusinessName('  Sharma & SONS!  ')).toBe('sharma-sons');
+    expect(share.slugifyBusinessName('मेरी दुकान')).toBe('outlet'); // non-ASCII -> fallback
+    expect(share.slugifyBusinessName('')).toBe('outlet');
+    expect(share.slugifyBusinessName('A'.repeat(80))).toBe('a'.repeat(40));
+    expect(share.slugifyBusinessName('--Weird--Name--')).toBe('weird-name');
+  });
+
+  test('createOrGetLink republishes thumbnails when a sweep cleared them', async () => {
+    const db = new FakeFirestore();
+    const bucket = new FakeBucket('my-bucket');
+    await seedCatalog(db, 'v1');
+    const link = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
+    bucket.files.clear();
+    await db.doc('vendors/v1/shareLink/main').update({ storageCleanedAt: NOW });
+
+    const again = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW + 5 });
+    expect(again.reused).toBe(true);
+    expect(again.token).toBe(link.token);
+    // Thumbnails rebuilt under the SAME salt; marker cleared.
+    expect(bucket.files.size).toBeGreaterThan(0);
+    expect(db.docs.get('vendors/v1/shareLink/main').storageCleanedAt).toBeNull();
+  });
+});
+
+describe('token resolution (two plain GETs - the root-cause fix)', () => {
+  test('findLinkByToken resolves via shareTokens + the vendor link doc', async () => {
     const db = new FakeFirestore();
     await seedLink(db, {});
-    const found = await share.findLinkByToken(db, 'tok123');
+    const found = await share.findLinkByToken(db, TOKEN);
     expect(found.uid).toBe('v1');
-    expect(found.linkId).toBe('lnk_1');
-    expect(await share.findLinkByToken(db, 'wrong')).toBeNull();
+    expect(found.linkId).toBe('main');
+    expect(found.data.slug).toBe('bansri-novelty');
+    expect(await share.findLinkByToken(db, 'wrong-token')).toBeNull();
   });
 
-  test('linkState: active / expired / revoked', () => {
-    const future = { revokedAt: null, expiresAt: NOW + 1 };
-    const past = { revokedAt: null, expiresAt: NOW };
-    const revoked = { revokedAt: NOW - 1, expiresAt: NOW + 1 };
-    expect(share.linkState(future, NOW)).toBe('active');
-    expect(share.linkState(past, NOW)).toBe('expired');
-    expect(share.linkState(revoked, NOW)).toBe('revoked');
-    expect(share.linkState(null, NOW)).toBe('expired');
-  });
-
-  test('revokeLink sets revokedAt once (second revoke is a no-op)', async () => {
+  test('an index row pointing at a different hash is rejected', async () => {
     const db = new FakeFirestore();
     await seedLink(db, {});
-    await share.revokeLink({ db, uid: 'v1', linkId: 'lnk_1', now: NOW });
-    const first = db.docs.get('vendors/v1/shareLinks/lnk_1').revokedAt;
-    expect(first).toBe(NOW);
-    await share.revokeLink({ db, uid: 'v1', linkId: 'lnk_1', now: NOW + 100 });
-    expect(db.docs.get('vendors/v1/shareLinks/lnk_1').revokedAt).toBe(first);
+    // Corrupt the link doc's tokenHash: the lookup must refuse it.
+    await db.doc('vendors/v1/shareLink/main')
+      .update({ tokenHash: tokens.hashToken('some-other-token') });
+    expect(await share.findLinkByToken(db, TOKEN)).toBeNull();
   });
 
-  test('revokeLink of ANOTHER vendor\'s link fails', async () => {
+  test('linkState: active / revoked ONLY - there is no expiry', () => {
+    expect(share.linkState({ revokedAt: null }, NOW + 365 * 24 * 3600 * 1000)).toBe('active');
+    expect(share.linkState({ revokedAt: NOW - 1 }, NOW)).toBe('revoked');
+    expect(share.linkState(null, NOW)).toBe('revoked');
+  });
+
+  test('revokeLink sets revokedAt once, kills the link, deletes files', async () => {
     const db = new FakeFirestore();
-    await seedLink(db, { uid: 'v1' });
+    const bucket = new FakeBucket('my-bucket');
+    await seedCatalog(db, 'v1');
+    const link = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
+    const salt = db.docs.get('vendors/v1/shareLink/main').salt;
+
+    const res = await share.revokeLink({ db, bucket, uid: 'v1', now: NOW + 100 });
+    expect(res.ok).toBe(true);
+    expect(db.docs.get('vendors/v1/shareLink/main').revokedAt).toBe(NOW + 100);
+    // The token still RESOLVES (so the customer page can say WHY), but
+    // the state is revoked -> the API answers 410 link-revoked.
+    const found = await share.findLinkByToken(db, link.token);
+    expect(found).not.toBeNull();
+    expect(share.linkState(found.data, NOW + 100)).toBe('revoked');
+    // The share/{salt}/ folder is gone.
+    expect([...bucket.files.keys()].some((k) => k.startsWith(`share/${salt}/`))).toBe(false);
+    expect(db.docs.get('vendors/v1/shareLink/main').storageCleanedAt).toBe(NOW + 100);
+
+    // Second revoke: idempotent timestamp, cleanup retried harmlessly.
+    await share.revokeLink({ db, bucket, uid: 'v1', now: NOW + 200 });
+    expect(db.docs.get('vendors/v1/shareLink/main').revokedAt).toBe(NOW + 100);
+  });
+
+  test("revokeLink of a vendor WITHOUT a link fails cleanly", async () => {
+    const db = new FakeFirestore();
     await expect(
-      share.revokeLink({ db, uid: 'v2', linkId: 'lnk_1', now: NOW }),
+      share.revokeLink({ db, uid: 'v2', now: NOW }),
     ).rejects.toThrow('Link not found');
   });
+});
 
-  test('buildCatalog exposes ONLY public fields', async () => {
+describe('buildCatalog (v2)', () => {
+  test('exposes ONLY public fields - and NO expiry field', async () => {
     const db = new FakeFirestore();
     await seedLink(db, {});
     await seedCatalog(db, 'v1');
-    const link = await share.findLinkByToken(db, 'tok123');
+    const link = await share.findLinkByToken(db, TOKEN);
     const catalog = await share.buildCatalog({
       db, bucketName: 'my-bucket', uid: 'v1', link,
     });
     expect(catalog.business.name).toBe('Bansri Novelty');
-    expect(catalog.categories[0].name).toBe('Tees');
+    expect(catalog.business.city).toBe('Anjar');
     const p = catalog.products.find((x) => x.id === 'p1');
     expect(p.name).toBe('Tee');
     expect(p.rate).toBe(100);
@@ -153,13 +259,14 @@ describe('share links', () => {
     expect(json).not.toContain('photoBase64');
     expect(json).not.toContain('fakejpeg');
     expect(json).not.toContain('updatedAt'); // internal fields stay out
+    expect('expiresAt' in catalog).toBe(false); // NO expiry in v2
   });
 });
 
 describe('getCatalog (through the HTTP handler)', () => {
   const handler = (db) => http.makeGetCatalogHandler({ db, bucketName: 'b', now: () => NOW });
 
-  async function call(db, body = { token: 'tok123' }, ip = '9.9.9.9') {
+  async function call(db, body = { token: TOKEN }, ip = '9.9.9.9') {
     const res = makeRes();
     await handler(db)({ method: 'POST', body, headers: {}, query: {}, socket: { remoteAddress: ip } }, res);
     return res;
@@ -175,12 +282,13 @@ describe('getCatalog (through the HTTP handler)', () => {
     expect(res.body.business.name).toBe('Bansri Novelty');
   });
 
-  test('expired token -> 410 link-expired', async () => {
+  test('the link still works a YEAR later (no expiry)', async () => {
     const db = new FakeFirestore();
-    await seedLink(db, { expired: true });
+    await seedLink(db, {});
+    await seedCatalog(db, 'v1');
     const res = await call(db);
-    expect(res.statusCode).toBe(410);
-    expect(res.body.error.code).toBe('link-expired');
+    expect(res.statusCode).toBe(200);
+    expect(res.body.business.name).toBe('Bansri Novelty');
   });
 
   test('revoked token -> 410 link-revoked', async () => {
@@ -194,9 +302,18 @@ describe('getCatalog (through the HTTP handler)', () => {
   test('unknown token -> 404, no data leaked', async () => {
     const db = new FakeFirestore();
     await seedLink(db, {});
-    const res = await call(db, { token: 'nope' });
+    const res = await call(db, { token: 'some-shop-doesnotexist-0000' });
     expect(res.statusCode).toBe(404);
     expect(res.body.error.code).toBe('not-found');
+  });
+
+  test('malformed tokens -> 404 before any Firestore read', async () => {
+    const db = new FakeFirestore();
+    await seedLink(db, {});
+    for (const bad of ['', 'x', `tok_${'a'.repeat(130)}`, 'has spaces here', 'sla/sh']) {
+      const res = await call(db, { token: bad });
+      expect(res.statusCode).toBe(404);
+    }
   });
 
   test('OPTIONS preflight -> 204', async () => {
@@ -237,7 +354,7 @@ describe('submitOrder (through the HTTP handler)', () => {
     expect(res.body.ok).toBe(true);
     expect(res.body.orderNumber).toMatch(/^INB\d{14}$/);
 
-    const orderId = tokens.inboundDocId('lnk_1', 'idem-1');
+    const orderId = tokens.inboundDocId('main', 'idem-1');
     const doc = db.docs.get(`vendors/v1/inboundOrders/${orderId}`);
     expect(doc.status).toBe('new');
     expect(doc.customerName).toBe('Ramesh');
@@ -245,7 +362,7 @@ describe('submitOrder (through the HTTP handler)', () => {
     expect(doc.total).toBe(200); // SERVER-computed: 100 x 2
     expect(doc.itemsCount).toBe(1);
     expect(doc.items[0]).toMatchObject({ productId: 'p1', name: 'Tee', rate: 100, qty: 2 });
-    expect(db.docs.get('vendors/v1/shareLinks/lnk_1').orderCount).toBe(1);
+    expect(db.docs.get('vendors/v1/shareLink/main').orderCount).toBe(1);
   });
 
   test('total is computed from SERVER product rates - client total is ignored', async () => {
@@ -254,7 +371,7 @@ describe('submitOrder (through the HTTP handler)', () => {
     await seedCatalog(db, 'v1');
     // A hostile client sends total: 1 to try to pay less.
     const res = await call(db, orderBody({ total: 1 }));
-    const orderId = tokens.inboundDocId('lnk_1', 'idem-1');
+    const orderId = tokens.inboundDocId('main', 'idem-1');
     expect(res.statusCode).toBe(200);
     expect(db.docs.get(`vendors/v1/inboundOrders/${orderId}`).total).toBe(200);
   });
@@ -269,7 +386,7 @@ describe('submitOrder (through the HTTP handler)', () => {
 
     const inboundDocs = [...db.docs.keys()].filter((k) => k.startsWith('vendors/v1/inboundOrders/'));
     expect(inboundDocs.length).toBe(1);
-    expect(db.docs.get('vendors/v1/shareLinks/lnk_1').orderCount).toBe(1);
+    expect(db.docs.get('vendors/v1/shareLink/main').orderCount).toBe(1);
   });
 
   test('honeypot field filled -> silent success, NOTHING written', async () => {
@@ -280,7 +397,7 @@ describe('submitOrder (through the HTTP handler)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ ok: true });
     expect([...db.docs.keys()].some((k) => k.startsWith('vendors/v1/inboundOrders/'))).toBe(false);
-    expect(db.docs.get('vendors/v1/shareLinks/lnk_1').orderCount).toBe(0);
+    expect(db.docs.get('vendors/v1/shareLink/main').orderCount).toBe(0);
   });
 
   test('invalid input -> clear 400 messages per field', async () => {
@@ -313,16 +430,6 @@ describe('submitOrder (through the HTTP handler)', () => {
     const noIdem = await call(db, orderBody({ idempotencyKey: '' }));
     expect(noIdem.statusCode).toBe(400);
     expect(noIdem.body.error.field).toBe('idempotencyKey');
-  });
-
-  test('expired link -> 410 and no order written', async () => {
-    const db = new FakeFirestore();
-    await seedLink(db, { expired: true });
-    await seedCatalog(db, 'v1');
-    const res = await call(db, orderBody());
-    expect(res.statusCode).toBe(410);
-    expect(res.body.error.code).toBe('link-expired');
-    expect([...db.docs.keys()].some((k) => k.startsWith('vendors/v1/inboundOrders/'))).toBe(false);
   });
 
   test('revoked link -> 410 and no order written', async () => {

@@ -29,7 +29,7 @@ Offline-first mobile catalog, order-taking and godown/staff order-packing app bu
 | Multi-device | Same vendor account on vendor's phone and shop staff's phone - no staff code. Orders taken outside appear for staff to pack |
 | Subscription | `vendors/{uid}/account/main` with `isActive`, `expiryDate`, `maxDevices`, `plan` - renewals handled outside the app |
 | Settings | **Show Price** toggle (OFF by default): when OFF, no price box while adding products and no prices in the product view, cart or orders - customers read prices from the photos |
-| Share catalog link | Settings -> Share catalog link: a 24-hour customer web link (`<hosting>/c/<token>`, Firebase Hosting + Cloud Functions). Customers browse the catalog, build a cart and order with NO login; orders land in the Incoming tab. Server-computed totals, idempotent submit, per-IP / per-token rate limits, honeypot; links revocable anytime (Firestore stores only the token hash) |
+| Share catalog link | Godown -> Share Catalog Link: ONE permanent customer web link per vendor (`<hosting>/c/<shop-slug>-<token>`, Firebase Hosting + Cloud Functions). NO expiry - works until the vendor revokes/regenerates it. Customers browse the catalog, build a cart and order with NO login; orders land in the Orders tab's Incoming segment. Server-computed totals, idempotent submit, per-IP / per-token rate limits, honeypot; WhatsApp share with per-vendor Open Graph preview |
 | OTA updates | **GitHub flavor only**: CI builds + GitHub Release on a version tag -> the app checks by itself (on start, every ~12 min, on app resume), silently pre-downloads the APK and shows an Install prompt; local DB and private images survive. The **Play Store flavor has no install-packages permission and no self-update** (see Build flavors) |
 
 ## Project structure
@@ -63,7 +63,7 @@ lib/
 android/                        # Gradle 8.4 / AGP 8.3 / minSdk 23 / targetSdk 36
 .github/workflows/build_apk.yml # CI: github-flavor APK + GitHub Releases
 .github/workflows/build_store.yml # CI: Play Store AAB artifact (no release)
-firestore.rules                 # per-vendor security rules (+ shareLinks / inboundOrders)
+firestore.rules                 # per-vendor security rules (+ shareLink / inboundOrders)
 storage.rules                    # published catalog thumbnails (public read, unguessable path)
 functions/                      # Cloud Functions (Node 20): createShareLink, revokeShareLink,
                                  # getCatalog, submitOrder, cleanupRateLimits (+ jest tests)
@@ -104,8 +104,11 @@ vendors/{vendorId}/products/{id}    -> { name, rate, sizes[], variants[], photoB
 vendors/{vendorId}/orders/{id}      -> { customerName, shopName, city, address, mobile,
                                           status, total, itemsCount, createdAt, updatedAt }
 vendors/{vendorId}/orders/{id}/items/{n}  -> item snapshot with photoBase64
-vendors/{vendorId}/shareLinks/{id}  -> { tokenHash (SHA-256 only!), salt, createdAt,
-                                          expiresAt (=+24h), revokedAt, orderCount }
+vendors/{vendorId}/shareLink/main -> { slug, token, tokenHash (SHA-256), salt,
+                                          createdAt, revokedAt = null,       # NO expiresAt
+                                          orderCount, storageCleanedAt }
+shareTokens/{sha256(token)}         -> { uid, createdAt } (functions-only public lookup index)
+shareCleanupQueue/{salt}            -> { uid, salt, queuedAt } (functions-only retry sweep)
 vendors/{vendorId}/inboundOrders/{id} -> { orderNumber, customerName, shopName, city,
                                           mobile, note, status ('new'), total,
                                           items[], createdAt, linkId }
@@ -114,7 +117,7 @@ app_config/version                  -> { latestVersionCode, latestVersionName,
                                           apkDownloadUrl, forceUpdate, releaseNotes }
 ```
 
-Photos sync as downscaled JPEG (base64) inside the Firestore documents (max ~900px, quality ~72), so no Firebase Storage is needed. Product photos stay small enough to stay well under the 1 MB document limit.
+Photos sync as downscaled JPEG (base64) inside the Firestore documents - WhatsApp-level compression (max edge ~1600px, JPEG quality ~85, target 150-300 KB, enforced by the compression ladder in `lib/data/image_store.dart`), so no Firebase Storage is needed for catalog photos. Existing oversized photos from older versions are re-compressed in the background (only-shrink migration). Photos stay well under the 1 MB document limit.
 
 ## Setup (first time)
 
@@ -193,48 +196,67 @@ Photos sync as downscaled JPEG (base64) inside the Firestore documents (max ~900
 
 ## Share catalog link (customer web ordering)
 
-Vendors share a 24-hour link; customers order from a web catalog without any
-login; accepted orders become normal orders.
+Vendors share ONE permanent link (no expiry); customers order from a web
+catalog without any login; accepted orders become normal orders.
 
 ```
-Vendor app (Settings -> Share catalog link)
+Vendor app (Godown -> Share Catalog Link / WhatsApp share button)
   -> createShareLink callable
-       token = 128-bit crypto random          # raw token lives ONLY in the URL
-       Firestore: vendors/{uid}/shareLinks/{id} { tokenHash (SHA-256), salt,
-                                                    createdAt, expiresAt = +24h,
-                                                    revokedAt, orderCount }
+       token = "<shop-slug>-<128-bit random>"   # e.g. bansri-novelty-3f9c...
+       Firestore: vendors/{uid}/shareLink/main  # EXACTLY ONE doc per vendor
+                       { slug, token, tokenHash (SHA-256), salt, createdAt,
+                         revokedAt = null, orderCount }   # NO expiresAt
+       Firestore: shareTokens/{sha256(token)} -> { uid }  # public lookup index
        thumbnails -> Storage share/{128-bit-salt}/{kind}_{docId}.jpg
-                     (sharp, ~320px; storage.rules: public read, path unguessable)
+                     (sharp, ~800px q82; storage.rules: public read,
+                      path unguessable)
 
 Customer browser: https://<project>.web.app/c/<token>
-  -> POST getCatalog   (token hash lookup, expiry + revoke check; 410 otherwise)
+  -> Hosting rewrite /c/**  -> catalogPage function (per-vendor OG tags:
+     og:title = business name, og:image = first category photo - WhatsApp
+     shows the vendor's NAME + logo-style preview; page itself unchanged)
+  -> POST /api/getCatalog   (same-origin Hosting rewrite -> getCatalog;
+     token resolved with TWO PLAIN GETs - shareTokens/{hash} ->
+     vendors/{uid}/shareLink/main - no collection-group query, no index;
+     revoke check; 410 otherwise)
   -> cart + checkout   (name, shop, city, 10-digit mobile, note)
-  -> POST submitOrder  (honeypot + per-IP / per-token rate limits, field
+  -> POST /api/submitOrder  (honeypot + per-IP / per-token rate limits, field
                         validation, total computed from the vendor's OWN
                         product rates, idempotency key -> one order per tap)
   -> vendors/{uid}/inboundOrders/{id} { status: 'new' }
 
-Vendor app Incoming tab
+Vendor app Orders tab -> Incoming segment
   -> Accept: imported as a NORMAL local order (dedupe table guarantees the
              inbound order can never be imported twice) + status 'accepted'
   -> Reject: status 'rejected'
 ```
 
+The link NEVER expires: it works until the vendor revokes it (Revoke
+button) or regenerates it (Create New Link = revoke old first, then fresh
+token). Reuse semantics: createShareLink returns the SAME active link from
+any device; only a revoked link (or an explicit regenerate) creates a new
+one.
+
 Security model:
 
-- Firestore stores only the **SHA-256 hash** of the token - a database read
-  can never resurrect a working link.
-- `shareLinks` and `inboundOrders`: created by functions only; clients can
-  read their own and flip inbound `status`/`handledAt` only (see
-  `firestore.rules` + `rules-tests`).
+- The customer URL resolves through `shareTokens/{sha256(token)}` - the
+  index contains no raw secret; guessing a working link means guessing the
+  128-bit token.
+- The raw token IS stored in the vendor's own link doc so every device can
+  re-share the SAME link; the doc is owner-only readable, client writes
+  are denied.
+- `shareLink`, `shareTokens`, `shareCleanupQueue` and `inboundOrders`:
+  created by functions only; clients can read their own link + flip inbound
+  `status`/`handledAt` only (see `firestore.rules` + `rules-tests`).
 - The customer catalog response contains **public fields only** - no
   photoBase64, no internal fields, no other vendors' data.
-- Expired or revoked links return HTTP 410; the web app shows a clean
-  "Link expired" page, never a raw error.
+- Revoked links return HTTP 410; the web app shows a clean
+  "Link revoked" page, never a raw error.
 - **Storage lifecycle**: revoking a link deletes its `share/{salt}/`
-  thumbnails IMMEDIATELY (best-effort); expired links are swept hourly by
-  the `cleanupShareStorage` scheduled function (1h grace, idempotent
-  `storageCleanedAt` marker) - no thumbnails outlive their link.
+  thumbnails IMMEDIATELY (best-effort); a failed deletion is queued in
+  `shareCleanupQueue/{salt}` and retried hourly by `cleanupShareStorage`
+  (idempotent `storageCleanedAt` marker) - no thumbnails outlive their
+  link.
 
 ### Deploying the share-link feature (one-time setup)
 
@@ -248,14 +270,16 @@ Security model:
    ```
    firebase deploy --only functions
    ```
-4. **Deploy Hosting** (the customer catalog site):
+4. **Deploy Hosting** (the customer catalog site + the /api/* and /c/**
+   rewrites):
    ```
    firebase deploy --only hosting
    ```
    Note the default domain (`https://<project-id>.web.app`) from the
-   Firebase console -> Hosting.
-5. **Fill the config (REQUIRED before release - CI enforces it)**:
-   - `customer-web/firebase-config.js` - paste your project's function URLs.
+   Firebase console -> Hosting. There is NO per-project URL config in
+   `customer-web/` anymore: the web app calls same-origin `/api/*`
+   rewrites, so nothing to fill and custom domains work unchanged.
+5. **Set the app-side link base (REQUIRED before release - CI enforces)**:
    - `lib/config/build_config.dart` - the `shareCatalogBaseUrl` default is
      a **placeholder** (`https://YOUR_PROJECT_ID.web.app`) that shares
      DEAD links. A tagged (release) build FAILS while the URL is missing
@@ -267,30 +291,29 @@ Security model:
      `SHARE_CATALOG_BASE_URL = https://<project-id>.web.app`
    - Local build without the secret:
      `flutter build apk --release --dart-define=SHARE_CATALOG_BASE_URL=https://<project-id>.web.app`
-6. **Firestore TTL policy** (auto-cleanup of expired LINK DOCS - the REAL
-   expiry check is in the function either way. The hourly
-   `cleanupShareStorage` function deletes each expired link's Storage
-   `share/{salt}/` folder with a 1h grace period, usually well before the
-   TTL removes the doc; revoked links are deleted immediately at revoke
-   time):
-   ```
-   gcloud firestore fields update expiresAt \
-     --collection-group=shareLinks \
-     --enable-ttl \
-     --project=<project-id>
-   ```
-7. **TODO App Check**: once reCAPTCHA Enterprise is set up (App Check ->
+6. **Custom domain (optional)**: add it in Firebase console -> Hosting
+   (Add custom domain). The /api/* and /c/** rewrites apply to the custom
+   domain automatically; the catalogPage OG tags and the same-origin API
+   calls keep working. Then update the `SHARE_CATALOG_BASE_URL` secret to
+   the custom domain for future builds.
+7. **No TTL policy**: links have NO expiry - do NOT create a Firestore TTL
+   on `expiresAt` (the field no longer exists). Storage cleanup runs from
+   the revoke path + the `shareCleanupQueue` retry sweep.
+8. **TODO App Check**: once reCAPTCHA Enterprise is set up (App Check ->
    Web app), enable enforcement for `getCatalog` / `submitOrder`. Until
    then the honeypot + rate limits are the abuse protection.
 
 ### Tests
 
 - `functions/`: `cd functions && npm install && npm test` (jest - tokens,
-  validation, server totals, expiry, revoke, idempotency, rate limits,
-  Storage cleanup: immediate deletion on revoke + hourly expired sweep).
-- `rules-tests/`: `npm run test:emulator` (shareLinks / inboundOrders
-  client-write denial, owner reads, status-only updates).
+  slugs, validation, server totals, single-link create/reuse/regenerate,
+  revoke, idempotency, rate limits, Storage cleanup: immediate deletion on
+  revoke + queued retry sweep).
+- `rules-tests/`: `npm run test:emulator` (shareLink owner-only reads,
+  client-write denial, customer access to shareTokens/shareCleanupQueue
+  denial, inboundOrders status-only updates).
 - `flutter test`: `incoming_accept_test.dart` (import + dedupe),
-  `share_links_screen_test.dart` (create / revoke UI with a fake service).
+  `share_catalog_screen_test.dart` (single-link share UI with a fake
+  service), `image_compression_test.dart` (WhatsApp-level size targets).
 - `bash tool/check_share_catalog_url.sh` - CI release gate for the
   Hosting URL (see step 5 above).

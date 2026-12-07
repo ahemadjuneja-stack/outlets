@@ -1,8 +1,9 @@
 'use strict';
 
 // Entry point of the deployed Cloud Functions. Thin wiring only - all
-// business logic lives in src/share.js, src/orders.js, src/callables.js
-// and src/http.js, which are unit-tested without any Firebase SDK.
+// business logic lives in src/share.js, src/orders.js, src/callables.js,
+// src/http.js and src/catalog-page.js, which are unit-tested without
+// any Firebase SDK.
 
 const { onRequest } = require('firebase-functions/v2/https');
 const admin = require('firebase-admin');
@@ -17,32 +18,46 @@ const now = () => Date.now();
 const callables = require('./callables');
 const http = require('./http');
 const share = require('./share');
+const catalogPage = require('./catalog-page');
 const { onSchedule } = require('firebase-functions/v2/scheduler');
 
-// Vendor-app callables (create / revoke a share link).
+// Vendor-app callables (create-or-reuse / revoke the single share link).
 callables.register(exports, { db, bucket, now });
 
-// Hourly Storage sweep: every expired share link's share/{salt}/
-// thumbnail folder is deleted (with a 1h grace period and an
-// idempotent storageCleanedAt marker - see src/share.js). Revoked
-// links are cleaned IMMEDIATELY inside revokeShareLink; this sweep is
-// the safety net for expiry and for revoke-time deletions that failed.
+// Hourly Storage sweep: retries share/{salt}/ folder deletions that
+// failed at revoke time (queued in shareCleanupQueue by revokeLink -
+// see src/share.js). A plain collection get, no composite index.
 exports.cleanupShareStorage = onSchedule('every 60 minutes', async () => {
-  const result = await share.cleanupExpiredShareStorage({
+  const result = await share.cleanupShareStorage({
     db, bucket, now: now(),
   });
   if (result.cleaned > 0) {
     logger.info(
-      `cleanupShareStorage: deleted files for ${result.cleaned} expired link(s)`
+      `cleanupShareStorage: deleted files for ${result.cleaned} revoked link(s)`
       + ` (scanned ${result.scanned})`,
     );
   }
 });
 
-// Customer-web HTTP endpoints (read catalog / submit order).
-// Region: default (us-central1); CORS is handled inside the handlers.
+// Customer-web HTTP endpoints (read catalog / submit order). The web
+// app calls them through SAME-ORIGIN Hosting rewrites (/api/getCatalog
+// and /api/submitOrder - see firebase.json), so there is no CORS, no
+// per-project URL config in customer-web/, and custom domains work
+// unchanged. The *.cloudfunctions.net URLs keep working too.
 exports.getCatalog = onRequest(http.makeGetCatalogHandler({ db, bucketName, now }));
 exports.submitOrder = onRequest(http.makeSubmitOrderHandler({ db, now }));
+
+// /c/<token> page serving with per-vendor Open Graph tags so WhatsApp
+// shows the vendor's NAME and a catalog photo in the link preview.
+// The hostingBase is the project's default Hosting domain
+// (<project-id>.web.app); override with SHARE_CATALOG_BASE_URL when a
+// custom domain serves the catalog.
+const hostingBase = (process.env.SHARE_CATALOG_BASE_URL || '')
+  .replace(/\/+$/, '') || `https://${process.env.GCLOUD_PROJECT}.web.app`;
+
+exports.catalogPage = onRequest(
+  catalogPage.makeCatalogPageHandler({ db, bucketName, hostingBase }),
+);
 
 // Periodic cleanup of expired rate-limit counters (windows close
 // within 10 minutes; delete anything idle for 1 hour). Cheap, and it
