@@ -26,6 +26,12 @@ class BuildConfig {
   /// --only hosting` this is your project's default domain, e.g.
   /// 'https://outlet-xxxxx.web.app' (find it in the Firebase console:
   /// Hosting). All flavors share the same site.
+  ///
+  /// IMPORTANT - the default below is a PLACEHOLDER that shares dead
+  /// links. Before ANY release: set the SHARE_CATALOG_BASE_URL secret
+  /// (or pass --dart-define=SHARE_CATALOG_BASE_URL=...). CI runs
+  /// tool/check_share_catalog_url.sh and FAILS a tagged release build
+  /// while the URL is missing or still contains YOUR_PROJECT_ID.
   static const String shareCatalogBaseUrl =
       String.fromEnvironment('SHARE_CATALOG_BASE_URL',
           defaultValue: 'https://YOUR_PROJECT_ID.web.app');
