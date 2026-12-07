@@ -344,14 +344,14 @@ class OrderItem {
       };
 
   Map<String, dynamic> toRemoteMap() => {
-        'productId': productId,
-        'name': name,
-        'rate': rate,
-        'size': size,
-        'variant': variant,
-        'qty': qty,
-        'photoBase64': photoBase64,
-      };
+    'productId': productId,
+    'name': name,
+    'rate': rate,
+    'size': size,
+    'variant': variant,
+    'qty': qty,
+    'photoBase64': photoBase64,
+  };
 }
 
 class Order {
@@ -465,5 +465,110 @@ class Tombstone {
         entityId: (m['entity_id'] ?? '') as String,
         name: (m['name'] ?? '') as String,
         deletedAt: (m['deleted_at'] as int? ?? 0),
+      );
+}
+
+/// One line item of an INBOUND order - placed by a customer through
+/// the share-catalog web link (no photos: the vendor's own local
+/// catalog provides the photos while packing).
+class InboundItem {
+  final String productId;
+  final String name;
+  final double rate;
+  final String size;
+  final String variant;
+  final int qty;
+
+  const InboundItem({
+    required this.productId,
+    required this.name,
+    required this.rate,
+    this.size = '',
+    this.variant = '',
+    required this.qty,
+  });
+
+  factory InboundItem.fromMap(Map<String, dynamic> m) => InboundItem(
+        productId: (m['productId'] ?? '') as String,
+        name: (m['name'] ?? '') as String,
+        rate: (m['rate'] as num? ?? 0).toDouble(),
+        size: (m['size'] ?? '') as String,
+        variant: (m['variant'] ?? '') as String,
+        qty: (m['qty'] as int? ?? 1),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'productId': productId,
+        'name': name,
+        'rate': rate,
+        'size': size,
+        'variant': variant,
+        'qty': qty,
+      };
+}
+
+/// An order placed by a CUSTOMER through the share-catalog web link.
+/// Written by the submitOrder Cloud Function with status 'new'; the
+/// vendor accepts it (it becomes a normal local order) or rejects it.
+class InboundOrder {
+  final String id;
+  final String orderNumber;
+  final String customerName;
+  final String shopName;
+  final String city;
+  final String mobile;
+  final String note;
+  final String status; // 'new' | 'accepted' | 'rejected'
+  final double total;
+  final int createdAt;
+  final List<InboundItem> items;
+
+  InboundOrder({
+    required this.id,
+    required this.orderNumber,
+    required this.customerName,
+    required this.shopName,
+    required this.city,
+    required this.mobile,
+    required this.note,
+    required this.status,
+    required this.total,
+    required this.createdAt,
+    required this.items,
+  });
+
+  bool get isNew => status == 'new';
+
+  int get itemsCount => items.length;
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'orderNumber': orderNumber,
+        'customerName': customerName,
+        'shopName': shopName,
+        'city': city,
+        'mobile': mobile,
+        'note': note,
+        'status': status,
+        'total': total,
+        'createdAt': createdAt,
+        'items': [for (final i in items) i.toMap()],
+      };
+
+  factory InboundOrder.fromMap(Map<String, dynamic> m) => InboundOrder(
+        id: (m['id'] ?? '') as String,
+        orderNumber: (m['orderNumber'] ?? '') as String,
+        customerName: (m['customerName'] ?? '') as String,
+        shopName: (m['shopName'] ?? '') as String,
+        city: (m['city'] ?? '') as String,
+        mobile: (m['mobile'] ?? '') as String,
+        note: (m['note'] ?? '') as String,
+        status: (m['status'] ?? 'new') as String,
+        total: (m['total'] as num? ?? 0).toDouble(),
+        createdAt: (m['createdAt'] as int? ?? 0),
+        items: [
+          for (final raw in (m['items'] as List? ?? const []))
+            InboundItem.fromMap(Map<String, dynamic>.from(raw as Map)),
+        ],
       );
 }

@@ -24,6 +24,11 @@ dependencies:
   firebase_remote_config: ^5.1.0
   # Automated crash / error reporting with feature tags
   firebase_crashlytics: ^4.1.0
+  # Share-catalog-link feature: callables (createShareLink /
+  # revokeShareLink) run in Cloud Functions.
+  cloud_functions: ^5.1.0
+  # Android share sheet for the catalog link URL.
+  share_plus: ^10.0.2
   # Google Sign-In: verified-email login in one tap (fake emails can no
   # longer slip in - a Google account is verified by definition).
   # Pinned: 7.1.x is the last line with the GoogleSignInAccount.authentication

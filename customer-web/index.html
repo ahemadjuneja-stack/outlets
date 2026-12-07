@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>Outlet Catalog</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Shared-catalog web app. Config (function URLs) is injected here. -->
+  <script src="/firebase-config.js"></script>
+  <script src="/app.js" defer></script>
+
+  <div id="app">
+    <!-- Loading -->
+    <div id="page-loading" class="page">
+      <div class="spin"></div>
+      <p class="dim">Loading catalog&hellip;</p>
+    </div>
+
+    <!-- Catalog (built by app.js) -->
+    <div id="page-catalog" class="page hidden">
+      <header id="vendor-header">
+        <div id="vendor-logo" class="logo">O</div>
+        <div class="vendor-meta">
+          <h1 id="vendor-name"></h1>
+          <p id="vendor-city" class="dim"></p>
+        </div>
+      </header>
+
+      <nav id="breadcrumb" class="hidden">
+        <button id="crumb-back" class="crumb"></button>
+      </nav>
+
+      <main id="content"></main>
+
+      <footer class="foot dim">
+        Orders go straight to the vendor. This link expires automatically.
+      </footer>
+    </div>
+
+    <!-- Expired / revoked / invalid -->
+    <div id="page-expired" class="page hidden">
+      <div class="center-card">
+        <div class="big-icon">&#8987;</div>
+        <h2>Link expired</h2>
+        <p class="dim">
+          This catalog link is no longer available.<br>
+          Please ask the vendor for a fresh link.
+        </p>
+      </div>
+    </div>
+
+    <!-- Error (network / too many requests) -->
+    <div id="page-error" class="page hidden">
+      <div class="center-card">
+        <div class="big-icon">&#9888;</div>
+        <h2 id="error-title">Something went wrong</h2>
+        <p id="error-message" class="dim"></p>
+        <button id="error-retry" class="btn-primary">Try again</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cart panel -->
+  <div id="cart-overlay" class="hidden">
+    <div id="cart-panel">
+      <div class="cart-head">
+        <h2>My Cart</h2>
+        <button id="cart-close" class="icon-btn" aria-label="Close">&times;</button>
+      </div>
+      <div id="cart-lines"></div>
+      <div class="cart-checkout">
+        <div id="cart-total-row" class="total-row">
+          <span>Order Total</span>
+          <b id="cart-total">&#8377;0</b>
+        </div>
+
+        <form id="checkout-form" novalidate>
+          <!-- Honeypot: real browsers never fill this hidden field. -->
+          <input type="text" name="website" id="website" tabindex="-1"
+                 autocomplete="off" aria-hidden="true" class="hp-field">
+
+          <label for="f-name">Your Name *</label>
+          <input id="f-name" name="name" maxlength="120" autocomplete="name" required>
+          <p class="field-error hidden" data-error="name"></p>
+
+          <label for="f-shop">Shop Name *</label>
+          <input id="f-shop" name="shop" maxlength="120" required>
+          <p class="field-error hidden" data-error="shop"></p>
+
+          <label for="f-city">City *</label>
+          <input id="f-city" name="city" maxlength="80" autocomplete="address-level2" required>
+          <p class="field-error hidden" data-error="city"></p>
+
+          <label for="f-mobile">Mobile Number (10 digits) *</label>
+          <input id="f-mobile" name="mobile" inputmode="numeric" maxlength="10" required>
+          <p class="field-error hidden" data-error="mobile"></p>
+
+          <label for="f-note">Note / Instructions</label>
+          <textarea id="f-note" name="note" maxlength="500" rows="2"></textarea>
+          <p class="field-error hidden" data-error="note"></p>
+
+          <button type="submit" id="place-order" class="btn-primary">
+            <span id="place-order-label">Place Order</span>
+            <span id="place-order-total"></span>
+          </button>
+          <p id="submit-error" class="field-error hidden"></p>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Success -->
+  <div id="page-success" class="page hidden">
+    <div class="center-card">
+      <div class="big-icon ok">&#10003;</div>
+      <h2>Order placed!</h2>
+      <p class="dim">Your order number is</p>
+      <p id="order-number" class="order-number"></p>
+      <p class="dim">The vendor will see it in their Incoming Orders.</p>
+    </div>
+  </div>
+
+  <!-- Floating cart bar -->
+  <button id="cart-bar" class="hidden">
+    <span id="cart-bar-count">0 items</span>
+    <b id="cart-bar-total">&#8377;0</b>
+    <span class="cart-bar-open">View Cart &rsaquo;</span>
+  </button>
+</body>
+</html>

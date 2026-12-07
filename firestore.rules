@@ -434,6 +434,41 @@ service cloud.firestore {
         }
       }
 
+      // ---------- share catalog links (Cloud Functions only) ----------
+      // vendors/{uid}/shareLinks/{linkId} { tokenHash, salt, createdAt,
+      // expiresAt = createdAt+24h, revokedAt, orderCount }.
+      // Documents are created and written ONLY by Cloud Functions
+      // (Admin SDK bypasses rules): the token is 128-bit crypto-random
+      // and Firestore stores ONLY its SHA-256 hash, so even a full
+      // database read cannot resurrect a working link.
+      // The vendor may READ their own links (Settings -> Share catalog
+      // link) - revoking goes through the revokeShareLink callable,
+      // which stamps revokedAt server-side.
+      match /shareLinks/{linkId} {
+        allow read: if isOwner(vendorId) || isAdmin();
+        // Functions only: no client (not even the owner) can create,
+        // update or delete a share link directly.
+        allow write: if false;
+      }
+
+      // ---------- inbound (customer web) orders ----------
+      // Created ONLY by the submitOrder function with status 'new'
+      // (server-computed totals, server-validated fields). The vendor
+      // reads them in the Incoming tab and may flip status to
+      // 'accepted' / 'rejected' (+ handledAt) - nothing else. No client
+      // can create, forge or delete an inbound order.
+      match /inboundOrders/{docId} {
+        allow read: if isOwner(vendorId) || isAdmin();
+        allow create, delete: if false; // functions only
+        allow update: if isOwner(vendorId)
+                      && changed().hasOnly(['status', 'handledAt'])
+                      && request.resource.data.status in ['new', 'accepted', 'rejected']
+                      && (request.resource.data.get('handledAt', null) == null
+                          || (request.resource.data.get('handledAt', 0) is int
+                              && request.resource.data.get('handledAt', 0) > 0
+                              && request.resource.data.get('handledAt', 0) <= maxTs()));
+      }
+
       // Everything else under vendors/{vendorId} stays denied.
     }
 
@@ -494,6 +529,14 @@ service cloud.firestore {
     match /app_config/{docId} {
       allow read: if request.auth != null;
       allow write: if false; // update from Firebase console / admin SDK only
+    }
+
+    // ---------- share-link rate-limit counters ----------
+    // Written by the getCatalog / submitOrder functions only (hashed
+    // IP / token counters). No client - authenticated or not - can
+    // read or write them.
+    match /shareRateLimits/{key} {
+      allow read, write: if false;
     }
   }
 }

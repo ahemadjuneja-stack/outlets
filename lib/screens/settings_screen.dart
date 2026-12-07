@@ -9,6 +9,7 @@ import '../state/settings_provider.dart';
 import '../widgets/pin_gate.dart';
 import 'admin_screen.dart';
 import 'privacy_policy_screen.dart';
+import 'share_links_screen.dart';
 
 /// Settings screen, reachable from the small gear button on both the
 /// Catalog and the Godown screens. Only what is really needed:
@@ -132,6 +133,39 @@ class SettingsScreen extends StatelessWidget {
                       ? 'ON - the Orders tab stays visible on this phone.'
                       : 'OFF - the Orders tab is hidden on this phone. Orders keep arriving on other devices.',
                   style: const TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          // Share catalog link: a 24-hour customer web link (catalog +
+          // cart + checkout, no login). Orders arrive in Incoming.
+          Container(
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.accent, width: 1.2),
+            ),
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+              leading: const Icon(Icons.share_outlined,
+                  size: 28, color: AppColors.accent),
+              title: const Text('Share catalog link',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              subtitle: const Padding(
+                padding: EdgeInsets.only(top: 6, right: 8),
+                child: Text(
+                  'Send customers a link - they browse your catalog and place orders without any login. Orders arrive in Incoming.',
+                  style: TextStyle(
+                      fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+                ),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      ShareLinksScreen(uid: auth.uid),
                 ),
               ),
             ),

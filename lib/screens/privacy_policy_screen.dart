@@ -13,7 +13,7 @@ import '../config/legal.dart';
 class PrivacyPolicyScreen extends StatelessWidget {
   const PrivacyPolicyScreen({super.key});
 
-  static const _updated = '6 December 2026';
+  static const _updated = '7 December 2026';
 
   @override
   Widget build(BuildContext context) {
@@ -86,7 +86,19 @@ class PrivacyPolicyScreen extends StatelessWidget {
               'Your data stays in your cloud space for as long as your account '
               'exists. Orders are kept for 30 days in the app history and are '
               'then cleaned up on the device; synced copies remain in the cloud '
-              'until the account is deleted.',
+              'until the account is deleted. Shared catalog links expire after '
+              '24 hours; orders placed through them stay with your order '
+              'history.',
+            ),
+            const _Section('6a. Customer orders via shared catalog links'),
+            const _Body(
+              'When you share a catalog link, your customers can order without '
+              'an account. They enter only their name, shop name, city, mobile '
+              'number and an optional note, and this information is sent to '
+              'you (the vendor) with their order. Customers do not need to '
+              'sign in and cannot see any other vendor data. The link '
+              'expires automatically after 24 hours (or sooner if you revoke '
+              'it), and the order is kept as part of your order history. ',
             ),
             const _Section('7. Deleting your account and data'),
             const _Body(

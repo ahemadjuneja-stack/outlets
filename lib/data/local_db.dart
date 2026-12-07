@@ -87,7 +87,7 @@ class LocalDb {
         p.join(await getDatabasesPath(), 'outlet_v1.db');
     return openDatabase(
       path,
-      version: 4,
+      version: 5,
       onUpgrade: (db, oldVersion, newVersion) async {
         // ORDER MATTERS: schema migrations FIRST, the photo repair LAST.
         // A v1.0.26-build30 database is at user_version 2 where
@@ -135,6 +135,19 @@ class LocalDb {
           try {
             await _repairPhotoIntegrity(db);
           } catch (_) {}
+        }
+        if (oldVersion < 5) {
+          // v5: share-link feature. inbound_imports records which
+          // customer web orders have already been imported locally, so
+          // an inbound order can never be imported twice (dedupe row is
+          // written in the SAME transaction as the order itself).
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS inbound_imports (
+              inbound_id TEXT PRIMARY KEY,
+              order_id TEXT NOT NULL,
+              imported_at INTEGER NOT NULL
+            )
+          ''');
         }
       },
       onCreate: (db, v) async {
@@ -233,6 +246,13 @@ class LocalDb {
             name TEXT DEFAULT '',
             snapshot TEXT NOT NULL,
             deleted_at INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE inbound_imports (
+            inbound_id TEXT PRIMARY KEY,
+            order_id TEXT NOT NULL,
+            imported_at INTEGER NOT NULL
           )
         ''');
       },
@@ -511,6 +531,94 @@ class LocalDb {
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  /// Imports an INBOUND (customer web) order into the local orders table
+  /// as a normal order, ready to pack and sync. IDEMPOTENT by design:
+  /// the inbound_imports dedupe row is written in the SAME transaction
+  /// as the order, so accepting twice (double tap, two screens, a
+  /// re-delivered notification) can never create a duplicate order.
+  /// Returns the LOCAL order id (existing one on a repeat import).
+  Future<String> importInboundOrder(InboundOrder o) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final dup = await txn.query('inbound_imports',
+          where: 'inbound_id = ?', whereArgs: [o.id], limit: 1);
+      if (dup.isNotEmpty) return dup.first['order_id'] as String;
+
+      // Local id: the inbound order number, with a unique suffix if an
+      // order with that id already exists (same safety as placeOrder).
+      var id = o.orderNumber;
+      for (var i = 0; i < 5; i++) {
+        final clash = await txn
+            .query('orders', where: 'id = ?', whereArgs: [id], limit: 1);
+        if (clash.isEmpty) break;
+        id = '${o.orderNumber}_${i + 1}';
+      }
+      final now = nowMs();
+      await txn.insert(
+        'orders',
+        {
+          'id': id,
+          'customer_name': o.customerName,
+          'shop_name': o.shopName,
+          'city': o.city,
+          'address': '',
+          'mobile': o.mobile,
+          'note': o.note,
+          'status': 'new',
+          'total': o.total,
+          'items_count': o.itemsCount,
+          'created_at': o.createdAt > 0 ? o.createdAt : now,
+          'updated_at': now,
+          'dirty': 1,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      for (final it in o.items) {
+        // Snapshot the product photo from the local catalog (same as
+        // placeOrder): the packed order shows photos even if the
+        // product is edited or deleted afterwards. No cloud copy is
+        // created - the file is the source of truth.
+        final prodRow = await txn.query('products',
+            columns: ['photo_path'],
+            where: 'id = ?',
+            whereArgs: [it.productId],
+            limit: 1);
+        final prodPhoto = prodRow.isNotEmpty
+            ? prodRow.first['photo_path'] as String?
+            : null;
+        final photoPath = prodPhoto != null
+            ? await ImageStore.copyRel(prodPhoto)
+            : null;
+        await txn.insert('order_items', {
+          'order_id': id,
+          'product_id': it.productId,
+          'name': it.name,
+          'rate': it.rate,
+          'size': it.size,
+          'variant': it.variant,
+          'qty': it.qty,
+          'photo_path': photoPath,
+          'photo_base64': null,
+        });
+      }
+      await txn.insert(
+        'inbound_imports',
+        {'inbound_id': o.id, 'order_id': id, 'imported_at': now},
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      return id;
+    });
+  }
+
+  /// Local order id an inbound order was imported as (null = not yet).
+  Future<String?> inboundImportedAs(String inboundId) async {
+    final db = await database;
+    final rows = await db.query('inbound_imports',
+        where: 'inbound_id = ?', whereArgs: [inboundId], limit: 1);
+    if (rows.isEmpty) return null;
+    return rows.first['order_id'] as String?;
   }
 
   /// Changes one line item's quantity and recalculates the order totals +
