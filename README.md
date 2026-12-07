@@ -231,6 +231,10 @@ Security model:
   photoBase64, no internal fields, no other vendors' data.
 - Expired or revoked links return HTTP 410; the web app shows a clean
   "Link expired" page, never a raw error.
+- **Storage lifecycle**: revoking a link deletes its `share/{salt}/`
+  thumbnails IMMEDIATELY (best-effort); expired links are swept hourly by
+  the `cleanupShareStorage` scheduled function (1h grace, idempotent
+  `storageCleanedAt` marker) - no thumbnails outlive their link.
 
 ### Deploying the share-link feature (one-time setup)
 
@@ -250,13 +254,25 @@ Security model:
    ```
    Note the default domain (`https://<project-id>.web.app`) from the
    Firebase console -> Hosting.
-5. **Fill the config**:
+5. **Fill the config (REQUIRED before release - CI enforces it)**:
    - `customer-web/firebase-config.js` - paste your project's function URLs.
-   - `lib/config/build_config.dart` - set `shareCatalogBaseUrl` (or pass
-     `--dart-define=SHARE_CATALOG_BASE_URL=https://<project-id>.web.app`
-     to the CI/build), so the app shares full working links.
-6. **Firestore TTL policy** (auto-cleanup of expired links - the REAL
-   expiry check is in the function either way):
+   - `lib/config/build_config.dart` - the `shareCatalogBaseUrl` default is
+     a **placeholder** (`https://YOUR_PROJECT_ID.web.app`) that shares
+     DEAD links. A tagged (release) build FAILS while the URL is missing
+     or still contains `YOUR_PROJECT_ID`: CI runs
+     `tool/check_share_catalog_url.sh` and passes the value into the app
+     via `--dart-define`.
+   - Set it once as a GitHub repository secret
+     (Settings -> Secrets and variables -> Actions):
+     `SHARE_CATALOG_BASE_URL = https://<project-id>.web.app`
+   - Local build without the secret:
+     `flutter build apk --release --dart-define=SHARE_CATALOG_BASE_URL=https://<project-id>.web.app`
+6. **Firestore TTL policy** (auto-cleanup of expired LINK DOCS - the REAL
+   expiry check is in the function either way. The hourly
+   `cleanupShareStorage` function deletes each expired link's Storage
+   `share/{salt}/` folder with a 1h grace period, usually well before the
+   TTL removes the doc; revoked links are deleted immediately at revoke
+   time):
    ```
    gcloud firestore fields update expiresAt \
      --collection-group=shareLinks \
@@ -270,8 +286,11 @@ Security model:
 ### Tests
 
 - `functions/`: `cd functions && npm install && npm test` (jest - tokens,
-  validation, server totals, expiry, revoke, idempotency, rate limits).
+  validation, server totals, expiry, revoke, idempotency, rate limits,
+  Storage cleanup: immediate deletion on revoke + hourly expired sweep).
 - `rules-tests/`: `npm run test:emulator` (shareLinks / inboundOrders
   client-write denial, owner reads, status-only updates).
 - `flutter test`: `incoming_accept_test.dart` (import + dedupe),
   `share_links_screen_test.dart` (create / revoke UI with a fake service).
+- `bash tool/check_share_catalog_url.sh` - CI release gate for the
+  Hosting URL (see step 5 above).
