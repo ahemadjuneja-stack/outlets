@@ -18,6 +18,7 @@ import 'screens/verify_email_screen.dart';
 import 'state/auth_provider.dart';
 import 'state/cart_provider.dart';
 import 'state/catalog_provider.dart';
+import 'state/inbound_provider.dart';
 import 'state/orders_provider.dart';
 import 'state/settings_provider.dart';
 import 'widgets/common.dart';
@@ -85,6 +86,7 @@ class _OutletAppState extends State<OutletApp> {
         ChangeNotifierProvider(create: (_) => CatalogProvider()),
         ChangeNotifierProvider(create: (_) => CartProvider()),
         ChangeNotifierProvider(create: (_) => OrdersProvider()),
+        ChangeNotifierProvider(create: (_) => InboundProvider()),
         ChangeNotifierProvider.value(value: SettingsProvider.I),
         ChangeNotifierProvider.value(value: RemoteConfigService.I),
       ],
