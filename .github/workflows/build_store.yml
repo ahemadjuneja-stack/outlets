@@ -99,11 +99,25 @@ jobs:
       - name: Test
         run: flutter test
 
+      - name: Verify share catalog base URL (release builds)
+        # Same gate as build_apk.yml: a store build with the
+        # YOUR_PROJECT_ID placeholder would share dead /c/<token> links.
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          SHARE_CATALOG_BASE_URL: ${{ secrets.SHARE_CATALOG_BASE_URL }}
+        run: bash tool/check_share_catalog_url.sh "$SHARE_CATALOG_BASE_URL"
+
       - name: Build Play Store AAB
+        env:
+          SHARE_CATALOG_BASE_URL: ${{ secrets.SHARE_CATALOG_BASE_URL }}
         run: |
+          DDEF=""
+          if [ -n "${SHARE_CATALOG_BASE_URL:-}" ]; then
+            DDEF="--dart-define=SHARE_CATALOG_BASE_URL=$SHARE_CATALOG_BASE_URL"
+          fi
           flutter build appbundle --release \
             --flavor store \
-            --dart-define=STORE_BUILD=true
+            --dart-define=STORE_BUILD=true $DDEF
           AAB="build/app/outputs/bundle/storeRelease/app-store-release.aab"
           test -f "$AAB"
           mkdir -p dist
@@ -133,10 +147,16 @@ jobs:
         # either channel (identical signature). Self-update stays
         # compiled out (STORE_BUILD=true) - this artifact is handed over
         # manually, never auto-installed by the app.
+        env:
+          SHARE_CATALOG_BASE_URL: ${{ secrets.SHARE_CATALOG_BASE_URL }}
         run: |
+          DDEF=""
+          if [ -n "${SHARE_CATALOG_BASE_URL:-}" ]; then
+            DDEF="--dart-define=SHARE_CATALOG_BASE_URL=$SHARE_CATALOG_BASE_URL"
+          fi
           flutter build apk --release \
             --flavor store \
-            --dart-define=STORE_BUILD=true
+            --dart-define=STORE_BUILD=true $DDEF
           APK="build/app/outputs/flutter-apk/app-store-release.apk"
           test -f "$APK"
           cp "$APK" dist/outlet-store-signed.apk

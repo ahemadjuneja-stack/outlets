@@ -148,6 +148,19 @@ jobs:
         # release build: a red test must never ship in a tagged release.
         run: flutter test
 
+      - name: Verify share catalog base URL (release builds)
+        # The default BuildConfig.shareCatalogBaseUrl is a placeholder
+        # (https://YOUR_PROJECT_ID.web.app). A release APK carrying it
+        # would share DEAD /c/<token> links to customers. Tagged (release)
+        # builds therefore REQUIRE the real Hosting domain in the
+        # SHARE_CATALOG_BASE_URL secret - the check fails on a missing
+        # URL or on the placeholder. workflow_dispatch builds (never
+        # published) are allowed to run without it.
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          SHARE_CATALOG_BASE_URL: ${{ secrets.SHARE_CATALOG_BASE_URL }}
+        run: bash tool/check_share_catalog_url.sh "$SHARE_CATALOG_BASE_URL"
+
       - name: Extract version
         id: ver
         run: |
@@ -178,12 +191,23 @@ jobs:
         # REQUEST_INSTALL_PACKAGES permission and the in-app OTA updater.
         # The Play Store build (store flavor) is built by build_store.yml
         # and never self-updates.
+        #
+        # --dart-define passes the REAL Hosting domain (from the
+        # SHARE_CATALOG_BASE_URL secret) into BuildConfig for release
+        # builds; verification builds keep the placeholder default.
+        env:
+          SHARE_CATALOG_BASE_URL: ${{ secrets.SHARE_CATALOG_BASE_URL }}
         run: |
           B="${{ steps.ver.outputs.build }}"
           mkdir -p dist
-          flutter build apk --release --flavor github --target-platform android-arm64
+          DDEF=""
+          if [ -n "${SHARE_CATALOG_BASE_URL:-}" ]; then
+            bash tool/check_share_catalog_url.sh "$SHARE_CATALOG_BASE_URL"
+            DDEF="--dart-define=SHARE_CATALOG_BASE_URL=$SHARE_CATALOG_BASE_URL"
+          fi
+          flutter build apk --release --flavor github --target-platform android-arm64 $DDEF
           cp build/app/outputs/flutter-apk/app-github-release.apk "dist/outlet-v${B}-arm64.apk"
-          flutter build apk --release --flavor github
+          flutter build apk --release --flavor github $DDEF
           cp build/app/outputs/flutter-apk/app-github-release.apk "dist/outlet-v${B}-full.apk"
           ls -la dist
 
