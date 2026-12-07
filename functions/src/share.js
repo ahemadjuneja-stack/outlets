@@ -98,7 +98,13 @@ async function createLink({ db, bucket, uid, now }) {
 
 /// Revokes a link. Only the owner may revoke (enforced by the callable
 /// wrapper + the path check here).
-async function revokeLink({ db, uid, linkId, now }) {
+///
+/// Revocation is IMMEDIATE and must never fail because of Storage: the
+/// link is marked revoked first (customers get 410 from that instant),
+/// then the share/{salt}/ thumbnails are deleted best-effort. If the
+/// delete throws, the hourly cleanupShareStorage sweep still catches the
+/// files later, so nothing is orphaned.
+async function revokeLink({ db, bucket, uid, linkId, now }) {
   const ref = db.doc(`vendors/${uid}/shareLinks/${linkId}`);
   const snap = await ref.get();
   if (!snap.exists) {
@@ -106,10 +112,70 @@ async function revokeLink({ db, uid, linkId, now }) {
     err.code = 'not-found';
     throw err;
   }
-  if (snap.data().revokedAt == null) {
+  const data = snap.data();
+  if (data.revokedAt == null) {
     await ref.update({ revokedAt: now });
   }
+  // Best-effort immediate deletion (the salt exists even for an already-
+  // revoked link, so a second revoke call also retries the cleanup).
+  if (bucket && typeof data.salt === 'string' && data.salt) {
+    await deleteShareFiles(bucket, data.salt);
+  }
   return true;
+}
+
+/// Deletes every object under share/{salt}/ (the unguessable per-link
+/// folder created by publishPhotos). Per-file failures are skipped:
+/// one undeletable object must not block the rest of the cleanup.
+async function deleteShareFiles(bucket, salt) {
+  const prefix = `share/${salt}/`;
+  const snap = await bucket.getFiles({ prefix });
+  const files = (snap && snap[0]) || [];
+  for (const f of files) {
+    try {
+      await f.delete();
+    } catch (_) {
+      // Skip; the next hourly sweep retries the whole folder.
+    }
+  }
+  return files.length;
+}
+
+/// Hourly Storage sweep for EXPIRED links. The immediate cleanup happens
+/// in revokeLink (revoked links never reach this sweep - Firestore range
+/// queries cannot compare against null, so there is no cheap "revokedAt
+/// != null" index query); this sweep is the safety net for links that
+/// simply expired and for revoke-time deletions that failed.
+///
+/// GRACE_MS: a freshly expired link keeps its files for one more hour.
+/// getCatalog already answers 410 from the exact expiry instant, so no
+/// customer can browse; the grace only avoids racing photo fetches that
+/// started seconds before expiry, and keeps the sweep idempotent.
+const STORAGE_GRACE_MS = 60 * 60 * 1000;
+
+async function cleanupExpiredShareStorage({ db, bucket, now }) {
+  const cutoff = now - STORAGE_GRACE_MS;
+  const snap = await db.collectionGroup('shareLinks')
+    .where('expiresAt', '<=', cutoff)
+    .get();
+
+  let cleaned = 0;
+  for (const d of snap.docs || []) {
+    const data = d.data() || {};
+    // Idempotency marker: after a successful sweep the link doc records
+    // storageCleanedAt, so later runs (and any other vendor's hourly
+    // sweep) skip the folder without a Storage round-trip.
+    if (data.storageCleanedAt != null) continue;
+    if (typeof data.salt !== 'string' || !data.salt) continue;
+    try {
+      await deleteShareFiles(bucket, data.salt);
+      await d.ref.update({ storageCleanedAt: now });
+      cleaned++;
+    } catch (_) {
+      // One bad link must not block the sweep; retried next hour.
+    }
+  }
+  return { scanned: (snap.docs || []).length, cleaned };
 }
 
 /// Resolves a raw token to its link document (collection-group query
@@ -207,8 +273,11 @@ async function buildCatalog({ db, bucketName, uid, link }) {
 
 module.exports = {
   LINK_TTL_MS,
+  STORAGE_GRACE_MS,
   createLink,
   revokeLink,
+  deleteShareFiles,
+  cleanupExpiredShareStorage,
   findLinkByToken,
   linkState,
   linkError,

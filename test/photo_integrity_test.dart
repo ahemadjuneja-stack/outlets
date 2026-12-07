@@ -462,14 +462,15 @@ void main() {
     await old.execute('PRAGMA user_version = 2');
     await old.close();
 
-    // The current app (DB version 4) opens it: onUpgrade(2 -> 4) must
-    // run the v2/v3 SCHEMA migrations first and the v4 photo repair LAST.
+    // The current app (DB version 5) opens it: onUpgrade(2 -> 5) must
+    // run the v2/v3 SCHEMA migrations first and the v4 photo repair LAST
+    // (the v5 inbound_imports table is additive and order-independent).
     // With the repair-first order this threw "no such column: photo_path"
     // inside openDatabase - the app could not open its own data at all.
     final db = await LocalDb.I.database;
 
-    // The schema arrived at v4, with the v3 photo_path columns in place.
-    expect(Sqflite.firstIntValue(await db.rawQuery('PRAGMA user_version')), 4);
+    // The schema arrived at v5, with the v3 photo_path columns in place.
+    expect(Sqflite.firstIntValue(await db.rawQuery('PRAGMA user_version')), 5);
     for (final t in ['cart_items', 'order_items']) {
       final cols = (await db.rawQuery('PRAGMA table_info($t)'))
           .map((c) => c['name'] as String)

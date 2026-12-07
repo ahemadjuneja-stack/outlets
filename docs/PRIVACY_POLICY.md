@@ -1,6 +1,6 @@
 # OUTLET — Privacy Policy
 
-**Last updated:** 6 December 2026
+**Last updated:** 7 December 2026
 **App:** OUTLET (`com.outlet.app`)
 **Contact:** ahemadjuneja@gmail.com
 
@@ -61,6 +61,28 @@ fix bugs. They are not used for advertising or sold to anyone.
 - Crash reports are retained by Firebase Crashlytics for up to 90 days.
 - When an account is deleted, the app removes the vendor's cloud documents
   and local database/photos, then deletes the Firebase Authentication user.
+- Shared catalog links expire automatically after 24 hours (a Firestore TTL
+  policy also cleans up expired link records); orders placed through them
+  stay with the vendor's order history.
+
+## 6a. Customer orders via shared catalog links
+
+Vendors can share a web catalog link with their customers. When a customer
+places an order through such a link, the following applies:
+
+- The customer does **not** need an account or login.
+- The customer enters only their **name, shop name, city, mobile number**
+  (10-digit) and an optional **order note**. These details are transmitted
+  to the vendor together with the ordered items and the server-computed
+  total, and are stored under the vendor's account as part of their order
+  history.
+- Customers see only that vendor's public catalog (photos, names, prices,
+  variants, stock state). Cost prices, purchase data, vendor notes and any
+  other vendor's data are never exposed.
+- The link itself contains a random token, expires after **24 hours**, and
+  can be revoked by the vendor at any time.
+- Web requests are rate-limited per IP and per link; only hashed IP values
+  are used for the counters, never the raw address.
 
 ## 7. Delete your account and data (in-app)
 

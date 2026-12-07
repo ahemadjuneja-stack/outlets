@@ -713,3 +713,149 @@ test('15. OLD VENDORS NOT BLOCKED: existing accounts without a claim keep workin
     ).commit(),
   );
 });
+
+
+// ===================================================================
+// Share catalog links + inbound orders (customer web feature)
+//
+// Documents under shareLinks/ and inboundOrders/ are created by Cloud
+// Functions ONLY (Admin SDK, bypassing rules). Token expiry, revocation,
+// other-vendor link access and the server-side total are enforced in the
+// FUNCTIONS and unit-tested in functions/test/*.test.js; these emulator
+// tests cover what the RULES enforce: no client create/write for links,
+// owner-only reads, and the narrow status-only update for inbound orders.
+// ===================================================================
+
+function shareLinkDoc(overrides = {}) {
+  return {
+    salt: 'a'.repeat(32),
+    tokenHash: 'b'.repeat(64),
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 24 * 3600 * 1000,
+    revokedAt: null,
+    orderCount: 0,
+    ...overrides,
+  };
+}
+
+function inboundDoc(overrides = {}) {
+  return {
+    orderNumber: 'INB26120711041234',
+    customerName: 'Ramesh',
+    shopName: 'Novelty Stores',
+    city: 'Anjar',
+    mobile: '9876543210',
+    note: '',
+    status: 'new',
+    total: 200,
+    itemsCount: 1,
+    createdAt: Date.now(),
+    linkId: 'lnk_1',
+    items: [{ productId: 'p1', name: 'Tee', rate: 100, size: '', variant: 'A', qty: 2 }],
+    ...overrides,
+  };
+}
+
+// Seeding bypasses rules the same way the deployed Cloud Functions do.
+async function seedWithRulesDisabled(path, data) {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc(path).set(data);
+  });
+}
+
+test('10a. NO client (not even the owner) can create a share link', async () => {
+  await assertFails(
+    owner().firestore().doc(own('shareLinks/lnk_1')).set(shareLinkDoc()),
+  );
+  await assertFails(
+    otherVendor().firestore().doc(foreign('shareLinks/lnk_1')).set(shareLinkDoc()),
+  );
+  await assertFails(
+    anonymous().firestore().doc(own('shareLinks/lnk_1')).set(shareLinkDoc()),
+  );
+});
+
+test('10b. owner can READ their share links, others cannot', async () => {
+  await seedWithRulesDisabled(own('shareLinks/lnk_1'), shareLinkDoc());
+  await assertSucceeds(owner().firestore().doc(own('shareLinks/lnk_1')).get());
+  await assertFails(otherVendor().firestore().doc(own('shareLinks/lnk_1')).get());
+  await assertFails(anonymous().firestore().doc(own('shareLinks/lnk_1')).get());
+  await assertSucceeds(admin().firestore().doc(own('shareLinks/lnk_1')).get());
+});
+
+test('10c. owner CANNOT update or delete a share link (revocation is function-only)', async () => {
+  await seedWithRulesDisabled(own('shareLinks/lnk_1'), shareLinkDoc());
+  await assertFails(
+    owner().firestore().doc(own('shareLinks/lnk_1')).update({ revokedAt: Date.now() }),
+  );
+  await assertFails(owner().firestore().doc(own('shareLinks/lnk_1')).delete());
+});
+
+test('10d. no client can touch a foreign vendor\'s share link', async () => {
+  await seedWithRulesDisabled(foreign('shareLinks/lnk_1'), shareLinkDoc());
+  await assertFails(owner().firestore().doc(foreign('shareLinks/lnk_1')).get());
+  await assertFails(
+    owner().firestore().doc(foreign('shareLinks/lnk_1')).update({ revokedAt: 1 }),
+  );
+});
+
+test('11a. NO client can create an inbound order (functions only)', async () => {
+  await assertFails(
+    owner().firestore().doc(own('inboundOrders/inb_1')).set(inboundDoc()),
+  );
+  await assertFails(
+    anonymous().firestore().doc(own('inboundOrders/inb_1')).set(inboundDoc()),
+  );
+});
+
+test('11b. owner can read inbound orders, others cannot', async () => {
+  await seedWithRulesDisabled(own('inboundOrders/inb_1'), inboundDoc());
+  await assertSucceeds(owner().firestore().doc(own('inboundOrders/inb_1')).get());
+  await assertFails(otherVendor().firestore().doc(own('inboundOrders/inb_1')).get());
+  await assertFails(anonymous().firestore().doc(own('inboundOrders/inb_1')).get());
+});
+
+test('11c. owner CAN accept an inbound order (status + handledAt only)', async () => {
+  await seedWithRulesDisabled(own('inboundOrders/inb_1'), inboundDoc());
+  await assertSucceeds(
+    owner()
+      .firestore()
+      .doc(own('inboundOrders/inb_1'))
+      .update({ status: 'accepted', handledAt: Date.now() }),
+  );
+});
+
+test('11d. owner CAN reject an inbound order', async () => {
+  await seedWithRulesDisabled(own('inboundOrders/inb_1'), inboundDoc());
+  await assertSucceeds(
+    owner()
+      .firestore()
+      .doc(own('inboundOrders/inb_1'))
+      .update({ status: 'rejected', handledAt: Date.now() }),
+  );
+});
+
+test('11e. owner CANNOT change anything but status/handledAt (total is function-set)', async () => {
+  await seedWithRulesDisabled(own('inboundOrders/inb_1'), inboundDoc());
+  await assertFails(
+    owner().firestore().doc(own('inboundOrders/inb_1')).update({ total: 1 }),
+  );
+  await assertFails(
+    owner()
+      .firestore()
+      .doc(own('inboundOrders/inb_1'))
+      .update({ status: 'accepted', customerName: 'forged' }),
+  );
+  await assertFails(
+    owner().firestore().doc(own('inboundOrders/inb_1')).update({ status: 'packed' }),
+  );
+  await assertFails(owner().firestore().doc(own('inboundOrders/inb_1')).delete());
+});
+
+test('12. share rate-limit counters are untouchable by any client', async () => {
+  await assertFails(owner().firestore().doc('shareRateLimits/k1').set({ count: 1 }));
+  await assertFails(anonymous().firestore().doc('shareRateLimits/k1').set({ count: 1 }));
+  await assertFails(
+    admin().firestore().doc('shareRateLimits/k1').set({ count: 1, windowStart: 1 }),
+  );
+});
