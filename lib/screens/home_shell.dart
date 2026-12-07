@@ -13,6 +13,7 @@ import '../data/update_service.dart';
 import '../state/auth_provider.dart';
 import '../state/cart_provider.dart';
 import '../state/catalog_provider.dart';
+import '../state/inbound_provider.dart';
 import '../state/orders_provider.dart';
 import '../state/settings_provider.dart';
 import '../widgets/error_boundary.dart';
@@ -20,6 +21,7 @@ import '../widgets/pin_gate.dart';
 import 'catalog/catalog_screen.dart';
 import 'godown/godown_screen.dart';
 import 'godown/orders_screen.dart';
+import 'incoming_orders_screen.dart';
 
 /// Root of the signed-in app with bottom tabs: Catalog (order taking),
 /// Orders (pack pending orders) and Godown (shop staff tools).
@@ -107,6 +109,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _lastRevision = SyncService.I.dataRevision;
     SyncService.I.attach(uid);
     SyncService.I.onSyncDone = _onSyncDone;
+    // Live watch on inbound (customer web) orders - stream based, so
+    // new orders appear instantly while the app is open.
+    CrashReporter.guardSync(
+        'incoming', () => context.read<InboundProvider>().listen(uid));
     // Fire and forget - ACTIVE session registration (a slot only counts
     // while the app is actually running on that phone).
     final ok = await DeviceSession.I.register(uid);
@@ -159,10 +165,16 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final showOrders =
         context.watch<SettingsProvider>().showOrders && rc.ordersTabEnabled;
     final showGodown = context.watch<SettingsProvider>().showGodown && rc.godownEnabled;
+    final inbound = context.watch<InboundProvider>();
 
     // Build the visible tab list from the flags.
     final screens = <Widget>[
       const FeatureBoundary(feature: 'Catalog', child: CatalogScreen()),
+      if (showOrders)
+        const FeatureBoundary(
+          feature: 'Incoming',
+          child: PinGate(title: 'Incoming', child: IncomingOrdersScreen()),
+        ),
       if (showOrders)
         const FeatureBoundary(
           feature: 'Orders',
@@ -180,6 +192,19 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         selectedIcon: Icon(Icons.storefront, color: AppColors.onAccent),
         label: 'Catalog',
       ),
+      if (showOrders)
+        NavigationDestination(
+          icon: _BadgeNavIcon(
+              icon: Icons.move_to_inbox_outlined,
+              selectedIcon: Icons.move_to_inbox,
+              count: inbound.newCount),
+          selectedIcon: _BadgeNavIcon(
+              icon: Icons.move_to_inbox_outlined,
+              selectedIcon: Icons.move_to_inbox,
+              count: inbound.newCount,
+              selected: true),
+          label: 'Incoming',
+        ),
       if (showOrders)
         NavigationDestination(
           icon: _OrdersNavIcon(pending: context.watch<OrdersProvider>().pendingCount, selected: false),
@@ -204,6 +229,57 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: destinations,
       ),
+    );
+  }
+}
+
+/// Any tab icon with a small red count badge (shared by Incoming and
+/// Orders so new items are visible from any tab).
+class _BadgeNavIcon extends StatelessWidget {
+  final IconData icon;
+  final IconData selectedIcon;
+  final int count;
+  final bool selected;
+  const _BadgeNavIcon({
+    required this.icon,
+    required this.selectedIcon,
+    required this.count,
+    this.selected = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Icon(
+          selected ? selectedIcon : icon,
+          color: selected ? AppColors.onAccent : AppColors.textDim,
+        ),
+        if (count > 0)
+          Positioned(
+            top: -6,
+            right: -8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: AppColors.danger,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: AppColors.surface, width: 1.5),
+              ),
+              constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+              child: Text(
+                '$count',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w900,
+                  color: Colors.black,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
