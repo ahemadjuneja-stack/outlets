@@ -1,0 +1,28 @@
+rules_version = '2';
+
+// Firebase Storage rules for OUTLET.
+//
+// The app itself does not use Storage. The ONLY stored objects are the
+// published share-link catalog thumbnails written by the createShareLink
+// Cloud Function at share/{128-bit-salt}/{kind}_{docId}.jpg:
+//   - written only by the Admin SDK (functions bypass these rules)
+//   - read publicly by the customer web catalog - the folder salt is
+//     crypto-random per link, so the path cannot be enumerated
+// Everything else in the bucket is denied to all clients.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    match /share/{salt}/{file=**} {
+      // Unguessable path (128-bit random salt) - public read is safe
+      // and keeps the customer page dependency-free.
+      allow read: if true;
+      // Functions (Admin SDK) only - no client, not even the vendor.
+      allow write: if false;
+    }
+
+    // Everything else: no client access at all.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
