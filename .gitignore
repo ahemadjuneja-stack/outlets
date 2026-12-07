@@ -42,3 +42,8 @@ tools/memory_bench/bench_exe
 # Misc
 .DS_Store
 *.log
+
+
+# Node (Cloud Functions + rules tests)
+functions/node_modules/
+functions/coverage/

@@ -20,4 +20,13 @@ class BuildConfig {
   /// forbids apps from installing APKs outside the store, and the build
   /// does not even request REQUEST_INSTALL_PACKAGES.
   static const bool otaEnabled = !storeBuild;
+
+  /// Firebase Hosting base URL of the customer catalog site (the
+  /// /c/<token> share links). After the first `firebase deploy
+  /// --only hosting` this is your project's default domain, e.g.
+  /// 'https://outlet-xxxxx.web.app' (find it in the Firebase console:
+  /// Hosting). All flavors share the same site.
+  static const String shareCatalogBaseUrl =
+      String.fromEnvironment('SHARE_CATALOG_BASE_URL',
+          defaultValue: 'https://YOUR_PROJECT_ID.web.app');
 }

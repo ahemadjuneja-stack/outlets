@@ -14,4 +14,16 @@ class LegalLinks {
   /// in-app (shown inside the in-app privacy policy and used on the
   /// account-deletion flow).
   static const String supportEmail = 'ahemadjuneja@gmail.com';
+
+  /// Customer data note shown on the Share Catalog Link screen. Kept in
+  /// sync with docs/PRIVACY_POLICY.md ("Customer orders via shared
+  /// catalog links"): a shared link carries the customer's name, shop,
+  /// city, mobile number and order note to the vendor only; the link
+  /// itself expires after 24 hours and the order stays with the
+  /// vendor's order history.
+  static const String shareCatalogPrivacy =
+      'Privacy: customers who order through a shared link only send their '
+      'name, shop name, city, mobile number and order note to the vendor. '
+      'The link expires after 24 hours and can be revoked anytime; the '
+      'order stays in the vendor\u2019s order history.';
 }
