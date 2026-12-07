@@ -35,7 +35,7 @@ function makeCreateShareLink({ db, bucket, now }) {
   };
 }
 
-function makeRevokeShareLink({ db, now }) {
+function makeRevokeShareLink({ db, bucket, now }) {
   return async (request) => {
     const uid = request.auth && request.auth.uid;
     if (!uid) {
@@ -46,7 +46,7 @@ function makeRevokeShareLink({ db, now }) {
       throw new admin.https.HttpsError('invalid-argument', 'Missing link id.');
     }
     try {
-      await share.revokeLink({ db, uid, linkId, now: now() });
+      await share.revokeLink({ db, bucket, uid, linkId, now: now() });
       return { ok: true };
     } catch (err) {
       if (err.code === 'not-found') {

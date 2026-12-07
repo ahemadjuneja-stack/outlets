@@ -60,9 +60,14 @@ class FakeQuery {
   }
   where(field, op, value) {
     const parent = this;
+    const cmp = OPS[op];
+    if (!cmp) throw new Error(`FakeQuery: unsupported operator ${op}`);
     return new FakeQuery(this.store, (snap) => {
       if (!parent.predicate(snap)) return false;
-      return snap.data()[field] === value;
+      const v = snap.data()[field];
+      if (op === '!=') return v !== undefined && v !== value; // field must exist
+      if (v === undefined || v === null) return false; // range ops skip null/missing
+      return cmp(v, value);
     }, this._limit);
   }
   limit(n) {
@@ -141,6 +146,7 @@ class FakeBucket {
   constructor(name) {
     this.name = name || 'fake-bucket';
     this.files = new Map();
+    this.deletedPaths = [];
   }
   file(path) {
     const self = this;
@@ -152,8 +158,36 @@ class FakeBucket {
       async download() {
         return self.files.get(path);
       },
+      async delete() {
+        if (!self.files.has(path)) {
+          const err = new Error(`no such object: ${path}`);
+          err.code = 404;
+          throw err;
+        }
+        self.files.delete(path);
+        self.deletedPaths.push(path);
+      },
     };
   }
+  /// Admin SDK shape: getFiles({prefix}) resolves to [files, ApiResponse].
+  async getFiles({ prefix } = {}) {
+    const list = [];
+    for (const path of this.files.keys()) {
+      if (!prefix || path.startsWith(prefix)) {
+        list.push({ path, delete: () => this.file(path).delete() });
+      }
+    }
+    return [list];
+  }
 }
+
+const OPS = {
+  '==': (a, b) => a === b,
+  '!=': (a, b) => a !== b,
+  '<': (a, b) => a < b,
+  '<=': (a, b) => a <= b,
+  '>': (a, b) => a > b,
+  '>=': (a, b) => a >= b,
+};
 
 module.exports = { FakeFirestore, FakeBucket, FakeDocRef };
