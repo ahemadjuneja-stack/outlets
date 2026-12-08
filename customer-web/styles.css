@@ -247,7 +247,32 @@ html, body {
   padding: 16px; margin-top: 16px;
 }
 .btn-primary:disabled { opacity: 0.6; cursor: default; }
-#place-order { display: flex; justify-content: center; gap: 10px; }
+#place-order { display: flex; justify-content: center; align-items: center; gap: 10px; }
+
+/* Fast checkout: the optional "More details" collapsible */
+#more-toggle {
+  width: 100%; margin-top: 12px; background: var(--surface2);
+  color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+  font: inherit; font-size: 14px; font-weight: 700;
+  padding: 12px 14px; cursor: pointer; text-align: left;
+}
+#more-toggle:hover { border-color: var(--accent); }
+#more-fields { margin-top: 2px; }
+#more-fields label:first-of-type { margin-top: 6px; }
+#more-chevron {
+  display: inline-block; margin-right: 8px; color: var(--accent);
+  transition: transform 0.18s ease;
+}
+#more-toggle[aria-expanded="true"] #more-chevron { transform: rotate(180deg); }
+
+/* Submit spinner inside the Place Order button */
+.btn-spin {
+  width: 18px; height: 18px; border-radius: 50%; flex: none;
+  border: 2.5px solid rgba(0, 0, 0, 0.25);
+  border-top-color: var(--on-accent);
+  animation: btnspin 0.7s linear infinite;
+}
+@keyframes btnspin { to { transform: rotate(360deg); } }
 
 /* ---------- center cards (expired / success / error) ---------- */
 .center-card { text-align: center; padding-top: 28vh; }

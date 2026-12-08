@@ -124,15 +124,27 @@ async function submitCustomerOrder({ db, token, body, ip, now }) {
     throw err;
   }
 
-  // Resolve the link (state checked again inside the transaction).
+  // Resolve the link and run both rate-limit counters IN PARALLEL (the
+  // old code awaited them one by one - two extra round trips of latency
+  // on every order placement).
   const share = require('./share');
-  if (!TOKEN_RE.test(tokenStr)) {
+  const tokenOk = TOKEN_RE.test(tokenStr);
+  const [ipAllowed, tokenAllowed, link] = await Promise.all([
+    checkRateLimit(db, 'submit-ip', ip, now, LIMITS_SUBMIT_PER_IP),
+    checkRateLimit(db, 'submit-token', tokenStr, now, LIMITS_SUBMIT_PER_TOKEN),
+    (async () => {
+      if (!tokenOk) return null;
+      return share.findLinkByToken(db, tokenStr);
+    })(),
+  ]);
+  if (!ipAllowed) throw await rateLimitError('order');
+  if (!tokenAllowed) throw await rateLimitError('order');
+  if (!tokenOk) {
     const err = new Error('Link not found.');
     err.httpStatus = 404;
     err.code = 'not-found';
     throw err;
   }
-  const link = await share.findLinkByToken(db, tokenStr);
   if (!link) {
     const err = new Error('Link not found.');
     err.httpStatus = 404;
@@ -144,10 +156,19 @@ async function submitCustomerOrder({ db, token, body, ip, now }) {
     throw share.linkError(state);
   }
 
-  // Server-side rates: read the vendor's OWN product documents.
-  const productSnaps = await Promise.all(
-    items.value.map((it) => db.doc(`vendors/${link.uid}/products/${it.productId}`).get()),
-  );
+  // Server-side rates: read the vendor's OWN product documents, and the
+  // idempotent-replay check IN THE SAME parallel batch (the transaction
+  // below still re-checks the duplicate, this read only lets the replay
+  // answer with the ORIGINAL order number).
+  const inboundRef = db.doc(`vendors/${link.uid}/inboundOrders/${
+    tokens.inboundDocId(link.linkId, idem.value)
+  }`);
+  const [productSnaps, existing] = await Promise.all([
+    Promise.all(
+      items.value.map((it) => db.doc(`vendors/${link.uid}/products/${it.productId}`).get()),
+    ),
+    inboundRef.get(),
+  ]);
   const productsById = new Map();
   for (const s of productSnaps) {
     if (s.exists) productsById.set(s.id, s.data());
@@ -160,13 +181,6 @@ async function submitCustomerOrder({ db, token, body, ip, now }) {
     err.field = 'items';
     throw err;
   }
-
-  // Deterministic id: the same idempotency key + link = the same doc.
-  const orderId = tokens.inboundDocId(link.linkId, idem.value);
-  const inboundRef = db.doc(`vendors/${link.uid}/inboundOrders/${orderId}`);
-  const linkRef = db.doc(`vendors/${link.uid}/shareLink/${link.linkId}`);
-
-  const existing = await inboundRef.get();
   if (existing.exists) {
     // Idempotent replay: return the SAME order number, no new order.
     return { orderNumber: existing.data().orderNumber };
@@ -178,6 +192,7 @@ async function submitCustomerOrder({ db, token, body, ip, now }) {
     customerName: checkout.value.name,
     shopName: checkout.value.shop,
     city: checkout.value.city,
+    address: checkout.value.address,
     mobile: checkout.value.mobile,
     note: checkout.value.note,
     status: 'new',
@@ -187,6 +202,8 @@ async function submitCustomerOrder({ db, token, body, ip, now }) {
     linkId: link.linkId,
     items: totals.lines,
   };
+
+  const linkRef = db.doc(`vendors/${link.uid}/shareLink/${link.linkId}`);
 
   await db.runTransaction(async (tx) => {
     const linkSnap = await tx.get(linkRef);

@@ -50,11 +50,12 @@ exports.submitOrder = onRequest(http.makeSubmitOrderHandler({ db, now }));
 
 // Same-origin thumbnail proxy for the customer web catalog (the
 // photoUrl values returned by getCatalog point here - see
-// src/photo.js for why this beats direct Storage URLs).
-exports.catalogPhoto = onRequest(photo.makeCatalogPhotoHandler({ bucket }));
+// src/photo.js for why this beats direct Storage URLs). The db is used
+// for the Firestore photoBase64 fallback (instant links upload nothing).
+exports.catalogPhoto = onRequest(photo.makeCatalogPhotoHandler({ bucket, db }));
 
-// /c/<token> page serving with per-vendor Open Graph tags so WhatsApp
-// shows the vendor's NAME and a catalog photo in the link preview.
+// /c/<token> page serving with per-link Open Graph tags so WhatsApp
+// shows a consistent OUTLET-branded preview (never a vendor shop name).
 // The hostingBase is the project's default Hosting domain
 // (<project-id>.web.app); override with SHARE_CATALOG_BASE_URL when a
 // custom domain serves the catalog.

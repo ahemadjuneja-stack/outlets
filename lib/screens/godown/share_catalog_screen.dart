@@ -1,12 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
 import '../../app_theme.dart';
 import '../../config/legal.dart';
 import '../../data/share_catalog.dart';
-import '../../state/auth_provider.dart';
 import '../../utils/app_share.dart';
 import '../../widgets/error_boundary.dart';
 
@@ -77,10 +75,10 @@ class _ShareCatalogScreenState extends State<ShareCatalogScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  Future<String> _businessName() =>
-      fetchBusinessName(uid: context.read<AuthProvider>().uid);
-
   /// Share on WhatsApp: reuses the active link, or creates it first.
+  /// The share text is STRICTLY OUTLET-branded and needs NO Firestore
+  /// lookup - after createOrGet returns (one fast callable), WhatsApp
+  /// opens immediately.
   Future<void> _share() async {
     if (_busy) return;
     setState(() {
@@ -95,8 +93,7 @@ class _ShareCatalogScreenState extends State<ShareCatalogScreen> {
       // The link exists NOW - show it immediately. The vendor sees the
       // active link and can share again without leaving and returning.
       if (mounted) setState(() { _link = link; _checking = false; });
-      final name = await _businessName();
-      await shareViaWhatsApp(buildCatalogShareText(name, link.url));
+      await shareViaWhatsApp(buildCatalogShareText(link.url));
     } catch (e) {
       _toast(ShareCatalogService.describeError(e));
     } finally {

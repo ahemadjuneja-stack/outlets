@@ -469,6 +469,13 @@
     }
     const input = document.getElementById('f-' + name);
     if (input) input.classList.add('invalid');
+    // An error inside the collapsed "More details" section must be
+    // VISIBLE - open the section automatically when it holds the
+    // problem field.
+    if (name === 'name' || name === 'mobile' || name === 'address' ||
+        name === 'note') {
+      openMore();
+    }
   }
 
   function hideAllFieldErrors() {
@@ -480,6 +487,21 @@
       el.classList.remove('invalid');
     }
     $('submit-error').classList.add('hidden');
+  }
+
+  // ---------------- fast checkout "More" section ----------------
+
+  // The collapsible optional section (name / mobile / address / note).
+  // City + Shop name are the ONLY fields on the main form.
+  function openMore() {
+    $('more-fields').classList.remove('hidden');
+    $('more-toggle').setAttribute('aria-expanded', 'true');
+  }
+
+  function toggleMore() {
+    const fields = $('more-fields');
+    const open = fields.classList.toggle('hidden') === false;
+    $('more-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
   function validateLocally() {
@@ -494,15 +516,25 @@
       }
       return v;
     };
-    const name = need('f-name', 'name');
-    const shop = need('f-shop', 'shop');
     const city = need('f-city', 'city');
+    const shop = need('f-shop', 'shop');
+    // Everything below is OPTIONAL: mobile is validated only when the
+    // customer typed something; an empty name rides along as the shop
+    // name (the vendor always sees a clear "who ordered this").
+    const name = $('f-name').value.trim();
     const mobile = $('f-mobile').value.trim();
-    if (!/^\d{10}$/.test(mobile)) {
+    if (mobile !== '' && !/^\d{10}$/.test(mobile)) {
       fieldError('mobile', 'Please enter a valid 10-digit mobile number.');
       ok = false;
     }
-    return ok ? { name, shop, city, mobile } : null;
+    const address = $('f-address').value.trim();
+    return ok ? {
+      name: name || shop,
+      shop,
+      city,
+      address,
+      mobile,
+    } : null;
   }
 
   function setSubmitting(busy) {
@@ -510,6 +542,7 @@
     const btn = $('place-order');
     btn.disabled = busy;
     $('place-order-label').textContent = busy ? 'Placing order\u2026' : 'Place Order';
+    $('place-order-spinner').classList.toggle('hidden', !busy);
   }
 
   function onSubmit(event) {
@@ -532,6 +565,7 @@
       name: form.name,
       shop: form.shop,
       city: form.city,
+      address: form.address,
       mobile: form.mobile,
       note: $('f-note').value.trim(),
       items: [...cart.values()].map((l) => ({
@@ -590,6 +624,7 @@
     if (e.target === $('cart-overlay')) closeCart();
   };
   $('checkout-form').addEventListener('submit', onSubmit);
+  $('more-toggle').addEventListener('click', toggleMore);
   $('error-retry').onclick = loadCatalog;
   $('f-note').maxLength = 500;
 

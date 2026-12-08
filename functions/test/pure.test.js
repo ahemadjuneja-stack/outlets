@@ -62,16 +62,29 @@ describe('validateCheckout', () => {
   test('accepts a complete valid form', () => {
     const r = validateCheckout({
       name: ' Ramesh ', shop: 'Novelty', city: 'Anjar',
+      address: 'Main bazaar, shop 12',
       mobile: '9876543210', note: 'send in evening',
     });
     expect(r.ok).toBe(true);
     expect(r.value.name).toBe('Ramesh'); // trimmed
+    expect(r.value.address).toBe('Main bazaar, shop 12');
     expect(r.value.mobile).toBe('9876543210');
   });
 
-  test('rejects missing name / shop / city', () => {
-    const base = { name: 'Ramesh', shop: 'Novelty', city: 'Anjar', mobile: '9876543210', note: '' };
-    for (const key of ['name', 'shop', 'city']) {
+  test('FAST CHECKOUT: shop / city are the only REQUIRED fields', () => {
+    // The web form's default: City + Shop name only - no name, no
+    // mobile, no address, no note.
+    const r = validateCheckout({ shop: ' Novelty ', city: 'Anjar' });
+    expect(r.ok).toBe(true);
+    expect(r.value.name).toBe('Novelty'); // name falls back to the shop
+    expect(r.value.mobile).toBe('');
+    expect(r.value.address).toBe('');
+    expect(r.value.note).toBe('');
+  });
+
+  test('rejects missing shop / city', () => {
+    const base = { shop: 'Novelty', city: 'Anjar' };
+    for (const key of ['shop', 'city']) {
       const bad = { ...base, [key]: '   ' };
       const r = validateCheckout(bad);
       expect(r.ok).toBe(false);
@@ -79,9 +92,11 @@ describe('validateCheckout', () => {
     }
   });
 
-  test('mobile must be exactly 10 digits', () => {
-    const base = { name: 'R', shop: 'S', city: 'C', note: '' };
-    for (const bad of ['98765', '98765432101', 'abcdefghij', '98765432a0', '']) {
+  test('mobile is optional but must be exactly 10 digits when given', () => {
+    const base = { shop: 'S', city: 'C' };
+    ok({ ...base, mobile: '' });
+    ok({ ...base, mobile: '9876543210' });
+    for (const bad of ['98765', '98765432101', 'abcdefghij', '98765432a0']) {
       expect(validateCheckout({ ...base, mobile: bad }).ok).toBe(false);
     }
     expect(MOBILE_RE.test('9876543210')).toBe(true);
@@ -91,6 +106,10 @@ describe('validateCheckout', () => {
     const base = { name: 'R', shop: 'S', city: 'C', mobile: '9876543210' };
     expect(validateCheckout({ ...base, note: 'x'.repeat(501) }).ok).toBe(false);
     expect(validateCheckout({ ...base, name: 'x'.repeat(121) }).ok).toBe(false);
+    expect(validateCheckout({ ...base, address: 'x'.repeat(201) }).ok).toBe(false);
+    const tooLongShop = validateCheckout({ shop: 'x'.repeat(121), city: 'C' });
+    expect(tooLongShop.ok).toBe(false);
+    expect(tooLongShop.field).toBe('shop');
   });
 });
 

@@ -37,14 +37,14 @@ Future<void> shareViaWhatsApp(String text) async {
   await Share.share(text);
 }
 
-/// Builds the professional CATALOG invitation: the vendor's business
-/// name + the single catalog link. The URL opens the catalog where the
+/// Builds the professional CATALOG invitation. STRICT OUTLET branding
+/// (v3): the message and its preview carry "OUTLET" - never the
+/// vendor's profile/shop name (no "Beauty Store" leaks) and never a
+/// name fetched from Firestore (which also removes a network round
+/// trip from the share flow). The URL opens the catalog where the
 /// customer can browse and place an order without any login.
-String buildCatalogShareText(String businessName, String url) {
-  final name = businessName.trim().isNotEmpty
-      ? businessName.trim()
-      : 'Our store';
-  return '*$name* - Wholesale Catalog\n\n'
+String buildCatalogShareText(String url) {
+  return '*OUTLET* - Wholesale Catalog\n\n'
       'Browse our full catalog and place your order directly here:\n'
       '$url\n\n'
       'No app or login needed - it opens right in the browser.\n'
@@ -90,8 +90,10 @@ String buildOrderShareText({
   return b.toString();
 }
 
-/// Fetches the vendor's business name for share texts. Offline-safe:
-/// falls back to the cached Firestore copy, then to 'OUTLET'.
+/// Fetches the vendor's business name for the ORDER share text (the
+/// vendor sharing their own order onward). Offline-safe: falls back to
+/// the cached Firestore copy, then to 'OUTLET'. The CATALOG share text
+/// does NOT use this anymore - it is strictly OUTLET-branded.
 Future<String> fetchBusinessName({String? uid}) async {
   if (uid == null || uid.isEmpty) return 'OUTLET';
   try {
