@@ -5,6 +5,8 @@
 // collection().where().limit().get(), collectionGroup().where().limit()
 // .get() and runTransaction. No emulator, no network.
 
+const { Readable } = require('stream');
+
 function clone(v) {
   return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 }
@@ -155,8 +157,18 @@ class FakeBucket {
       async save(bytes) {
         self.files.set(path, bytes);
       },
+      /// Admin SDK shape: download() resolves to [Buffer].
       async download() {
-        return self.files.get(path);
+        return [self.files.get(path)];
+      },
+      /// Admin SDK shape: exists() resolves to [boolean].
+      async exists() {
+        return [self.files.has(path)];
+      },
+      /// Admin SDK shape: a readable stream of the object bytes.
+      createReadStream() {
+        const bytes = self.files.get(path) || Buffer.alloc(0);
+        return Readable.from([Buffer.from(bytes)]);
       },
       async delete() {
         if (!self.files.has(path)) {

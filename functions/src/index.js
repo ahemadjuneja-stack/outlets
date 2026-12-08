@@ -19,6 +19,7 @@ const callables = require('./callables');
 const http = require('./http');
 const share = require('./share');
 const catalogPage = require('./catalog-page');
+const photo = require('./photo');
 const { onSchedule } = require('firebase-functions/v2/scheduler');
 
 // Vendor-app callables (create-or-reuse / revoke the single share link).
@@ -46,6 +47,11 @@ exports.cleanupShareStorage = onSchedule('every 60 minutes', async () => {
 // unchanged. The *.cloudfunctions.net URLs keep working too.
 exports.getCatalog = onRequest(http.makeGetCatalogHandler({ db, bucketName, now }));
 exports.submitOrder = onRequest(http.makeSubmitOrderHandler({ db, now }));
+
+// Same-origin thumbnail proxy for the customer web catalog (the
+// photoUrl values returned by getCatalog point here - see
+// src/photo.js for why this beats direct Storage URLs).
+exports.catalogPhoto = onRequest(photo.makeCatalogPhotoHandler({ bucket }));
 
 // /c/<token> page serving with per-vendor Open Graph tags so WhatsApp
 // shows the vendor's NAME and a catalog photo in the link preview.

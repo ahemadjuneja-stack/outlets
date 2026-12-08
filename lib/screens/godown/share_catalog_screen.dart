@@ -39,6 +39,9 @@ class _ShareCatalogScreenState extends State<ShareCatalogScreen> {
   ShareLinkInfo? _link;
   bool _busy = false;
   String _busyLabel = '';
+  /// True until the watch() stream delivers its first value - keeps the
+  /// status card from flashing "No link yet" while the link doc loads.
+  bool _checking = true;
 
   @override
   void initState() {
@@ -56,9 +59,10 @@ class _ShareCatalogScreenState extends State<ShareCatalogScreen> {
   void _attach(String? uid) {
     _sub?.cancel();
     _link = null;
+    _checking = uid != null;
     if (uid == null) return;
     _sub = _service.watch(uid).listen((link) {
-      if (mounted) setState(() => _link = link);
+      if (mounted) setState(() { _link = link; _checking = false; });
     });
   }
 
@@ -88,6 +92,9 @@ class _ShareCatalogScreenState extends State<ShareCatalogScreen> {
     try {
       var link = (_link != null && !_link!.revoked) ? _link : null;
       link ??= await _service.createOrGet();
+      // The link exists NOW - show it immediately. The vendor sees the
+      // active link and can share again without leaving and returning.
+      if (mounted) setState(() { _link = link; _checking = false; });
       final name = await _businessName();
       await shareViaWhatsApp(buildCatalogShareText(name, link.url));
     } catch (e) {
@@ -134,7 +141,9 @@ class _ShareCatalogScreenState extends State<ShareCatalogScreen> {
       if (_link != null && !_link!.revoked) {
         await _service.revoke();
       }
-      await _service.createOrGet(regenerate: true);
+      final fresh = await _service.createOrGet(regenerate: true);
+      // The new link is live immediately - no re-enter needed.
+      if (mounted) setState(() { _link = fresh; _checking = false; });
       _toast('New link created - share it with your customers');
     } catch (e) {
       _toast(ShareCatalogService.describeError(e));
@@ -272,6 +281,7 @@ class _ShareCatalogScreenState extends State<ShareCatalogScreen> {
 
   Widget _statusCard(bool active) {
     final link = _link;
+    final preparing = _busy && link == null;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -286,17 +296,28 @@ class _ShareCatalogScreenState extends State<ShareCatalogScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            Icon(
-              active ? Icons.check_circle_outline : Icons.link_outlined,
-              size: 24,
-              color: active ? AppColors.ok : AppColors.accent,
-            ),
+            if (preparing || _checking)
+              const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2.6),
+              )
+            else
+              Icon(
+                active ? Icons.check_circle_outline : Icons.link_outlined,
+                size: 24,
+                color: active ? AppColors.ok : AppColors.accent,
+              ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                active
-                    ? 'Your catalog link is active'
-                    : (link == null ? 'No link yet' : 'Link revoked'),
+                preparing
+                    ? 'Preparing your catalog link…'
+                    : (_checking
+                        ? 'Checking your link…'
+                        : (active
+                            ? 'Your catalog link is active'
+                            : (link == null ? 'No link yet' : 'Link revoked'))),
                 style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
               ),
             ),

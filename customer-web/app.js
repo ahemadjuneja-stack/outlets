@@ -108,11 +108,48 @@
 
   // ------------------------- rendering -------------------------
 
+  // A photo tile. Photos are <img> elements (lazy, async decode) so a
+  // broken/missing photo is DETECTABLE: onerror swaps in the clean
+  // no-photo placeholder instead of a silent black box. Sources are
+  // same-origin /api/photo proxy URLs returned by getCatalog.
   function photoEl(url, cls) {
     const wrap = document.createElement('div');
-    wrap.className = 'photo ' + cls + (url ? '' : ' no-photo');
-    if (url) wrap.style.backgroundImage = `url("${url}")`;
+    wrap.className = 'photo ' + cls;
+    if (url) {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = '';
+      img.addEventListener('error', () => {
+        img.remove();
+        wrap.classList.add('no-photo');
+      });
+      img.src = url;
+      wrap.appendChild(img);
+    } else {
+      wrap.classList.add('no-photo');
+    }
     return wrap;
+  }
+
+  // Photo tile with the name label overlaid at the bottom on a soft
+  // dark gradient - the SAME tile style as the Flutter app catalog
+  // (lib/screens/catalog/catalog_screen.dart _ImageTile).
+  function labelTile(url, aspectCls, name) {
+    const tile = document.createElement('div');
+    tile.className = 'tile';
+    const stack = document.createElement('div');
+    stack.className = 'tile-photo ' + aspectCls;
+    stack.appendChild(photoEl(url, aspectCls));
+    const shade = document.createElement('div');
+    shade.className = 'tile-shade';
+    stack.appendChild(shade);
+    const label = document.createElement('span');
+    label.className = 'tile-label';
+    label.textContent = name;
+    stack.appendChild(label);
+    tile.appendChild(stack);
+    return tile;
   }
 
   function render() {
@@ -141,23 +178,20 @@
 
     if (level === 0) {
       setCrumb(null);
-      const row = document.createElement('div');
-      row.className = 'cat-row';
+      // Categories: 16:9 photo tiles in a responsive grid, name on a
+      // bottom gradient - same as the app's catalog level 1.
+      const grid = document.createElement('div');
+      grid.className = 'cat-grid';
       for (const c of catalog.categories) {
-        const card = document.createElement('div');
-        card.className = 'cat-card';
-        card.appendChild(photoEl(c.photoUrl, 'thumb-9-5'));
-        const label = document.createElement('span');
-        label.textContent = c.name;
-        card.appendChild(label);
-        card.onclick = () => {
+        const tile = labelTile(c.photoUrl, 'thumb-16-9', c.name);
+        tile.onclick = () => {
           activeCategory = c;
           level = 1;
           renderLevel();
         };
-        row.appendChild(card);
+        grid.appendChild(tile);
       }
-      content.appendChild(row);
+      content.appendChild(grid);
       return;
     }
 
@@ -166,33 +200,35 @@
       const subs = catalog.subcategories.filter(
         (s) => s.categoryId === activeCategory.id,
       );
+      // Subcategories: 1:1 photo tiles with the name on a bottom
+      // gradient - same as the app's catalog level 2.
       const grid = document.createElement('div');
       grid.className = 'sub-grid';
       for (const s of subs) {
-        const card = document.createElement('div');
-        card.className = 'sub-card';
-        card.appendChild(photoEl(s.photoUrl, 'thumb-1-1'));
-        const label = document.createElement('span');
-        label.textContent = s.name;
-        card.appendChild(label);
-        card.onclick = () => {
+        const tile = labelTile(s.photoUrl, 'thumb-1-1', s.name);
+        tile.onclick = () => {
           activeSubcategory = s;
           level = 2;
           renderLevel();
         };
-        grid.appendChild(card);
+        grid.appendChild(tile);
       }
       content.appendChild(grid);
       return;
     }
 
-    // level 2: products of the active subcategory.
+    // level 2: products of the active subcategory. Portrait-friendly
+    // 2-column grid (same as the app): square photo tile, name + price,
+    // then the vendor's own variant rows with -/+ steppers.
     setCrumb(activeCategory.name);
     const prods = catalog.products.filter(
       (p) => p.subcategoryId === activeSubcategory.id,
     );
-    for (const p of prods) {
-      content.appendChild(productCard(p));
+    if (prods.length) {
+      const grid = document.createElement('div');
+      grid.className = 'prod-grid';
+      for (const p of prods) grid.appendChild(productCard(p));
+      content.appendChild(grid);
     }
     if (!prods.length) {
       const empty = document.createElement('p');
@@ -207,7 +243,7 @@
     card.className = 'prod-card';
 
     const photoWrap = document.createElement('div');
-    photoWrap.className = p.stockOut ? 'sold-out-badge' : '';
+    photoWrap.className = 'prod-photo-wrap' + (p.stockOut ? ' sold-out-badge' : '');
     const ph = photoEl(p.photoUrl, 'prod-photo');
     photoWrap.appendChild(ph);
     if (p.stockOut) {

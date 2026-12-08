@@ -367,6 +367,7 @@ class EmptyState extends StatelessWidget {
 /// Shows a warning state (cloud with a badge) when items are waiting to
 /// sync - a permanently failing push was invisible before; now the
 /// vendor always sees that something has not reached the cloud yet.
+/// While a sync RUNS the sync icon spins smoothly (idle = static).
 class SyncPill extends StatelessWidget {
   const SyncPill();
 
@@ -528,7 +529,10 @@ class SyncPill extends StatelessWidget {
           icon: Stack(
             alignment: Alignment.center,
             children: [
-              Icon(icon, color: color),
+              _SpinningSyncIcon(
+                spinning: s.syncing,
+                child: Icon(icon, color: color),
+              ),
               if (!s.syncing && badge > 0)
                 Positioned(
                   top: 6,
@@ -562,6 +566,55 @@ class SyncPill extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// The sync icon while a sync is running: a smooth continuous
+/// rotation; idle = a clean static icon (no animation, no battery).
+class _SpinningSyncIcon extends StatefulWidget {
+  const _SpinningSyncIcon({required this.spinning, required this.child});
+
+  final bool spinning;
+  final Widget child;
+
+  @override
+  State<_SpinningSyncIcon> createState() => _SpinningSyncIconState();
+}
+
+class _SpinningSyncIconState extends State<_SpinningSyncIcon>
+    with SingleTickerProviderStateMixin {
+  // Created EAGERLY in initState (never a lazy `late final`): dispose()
+  // must be able to run without constructing the controller at a point
+  // where the element tree is already deactivated.
+  late final AnimationController _spin;
+
+  @override
+  void initState() {
+    super.initState();
+    _spin = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+    if (widget.spinning) _spin.repeat();
+  }
+
+  @override
+  void didUpdateWidget(_SpinningSyncIcon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.spinning == oldWidget.spinning) return;
+    widget.spinning ? _spin.repeat() : _spin.stop();
+  }
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.spinning) return widget.child;
+    return RotationTransition(turns: _spin, child: widget.child);
   }
 }
 

@@ -69,31 +69,29 @@ async function publishPhotos(bucket, salt, photos) {
   }
 }
 
-function storageUrl(bucketName, salt, kind, id) {
-  const objectPath = encodeURIComponent(`share/${salt}/${kind}_${id}.jpg`);
-  return `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${objectPath}?alt=media`;
+/// Same-origin photo proxy URL (served by the catalogPhoto function
+/// through the /api/photo Hosting rewrite - see firebase.json):
+///   /api/photo?s=<salt>&f=cat_<id>.jpg
+/// WHY a proxy instead of direct Storage URLs: the proxy reads the
+/// file through the SAME Admin-SDK bucket object that published it,
+/// so photos work regardless of the project's Storage public-access
+/// rules or bucket naming (new projects have no public default
+/// bucket), they are same-origin (no CORS, custom domains just work)
+/// and the Firebase Hosting CDN caches the response (Cache-Control).
+function photoProxyUrl(salt, kind, id) {
+  return `/api/photo?s=${salt}&f=${kind}_${id}.jpg`;
 }
 
-/// Builds the public URL slug from the vendor's business name:
-/// "Bansri Novelty" -> "bansri-novelty". Lowercase ASCII [a-z0-9] only,
-/// hyphen-joined, capped at 40 chars; falls back to "outlet" so the URL
-/// is ALWAYS professional-looking even with an empty/emoji name.
-function slugifyBusinessName(name) {
-  const s = String(name || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
-    .replace(/-+$/g, '');
-  return s || 'outlet';
-}
+/// The URL slug is FIXED "outlets" branding - never the vendor's shop
+/// name. Links read   https://<host>/c/outlets-3f9c1e77...   and stay
+/// professional and consistent for every vendor.
+const LINK_SLUG = 'outlets';
 
-/// The full customer token: "<shop-slug>-<32 hex chars>". The whole
-/// string IS the token (its SHA-256 is the lookup key), so the customer
-/// page and the server need no parsing and the URL reads like
-///   https://<host>/c/bansri-novelty-3f9c1e77...
-function buildToken(slug) {
-  return `${slugifyBusinessName(slug)}-${tokens.generateShareToken()}`;
+/// The full customer token: "outlets-<32 hex chars>". The whole string
+/// IS the token (its SHA-256 is the lookup key), so the customer page
+/// and the server need no parsing.
+function buildToken() {
+  return `${LINK_SLUG}-${tokens.generateShareToken()}`;
 }
 
 /// Collects every public photo (category / subcategory / product) of a
@@ -173,10 +171,8 @@ async function createOrGetLink({ db, bucket, uid, now, regenerate = false }) {
     }
   }
 
-  const accountSnap = await db.doc(`vendors/${uid}/account/main`).get();
-  const businessName = accountSnap.exists ? String(accountSnap.data().name || '') : '';
-  const slug = slugifyBusinessName(businessName);
-  const token = buildToken(slug);
+  const slug = LINK_SLUG;
+  const token = buildToken();
   const tokenHash = tokens.hashToken(token);
   const salt = tokens.generateSalt();
 
@@ -368,14 +364,14 @@ async function buildCatalog({ db, bucketName, uid, link }) {
       id: d.id,
       name: String(d.data().name || ''),
       photoUrl: d.data().photoBase64
-        ? storageUrl(bucketName, salt, 'cat', d.id) : null,
+        ? photoProxyUrl(salt, 'cat', d.id) : null,
     })),
     subcategories: (subs.docs || []).map((d) => ({
       id: d.id,
       categoryId: String(d.data().categoryId || ''),
       name: String(d.data().name || ''),
       photoUrl: d.data().photoBase64
-        ? storageUrl(bucketName, salt, 'sub', d.id) : null,
+        ? photoProxyUrl(salt, 'sub', d.id) : null,
     })),
     products: (prods.docs || []).map((d) => ({
       id: d.id,
@@ -390,22 +386,12 @@ async function buildCatalog({ db, bucketName, uid, link }) {
         ? d.data().stockOutVariants : [],
       stockOut: d.data().stockOut === true,
       photoUrl: d.data().photoBase64
-        ? storageUrl(bucketName, salt, 'prod', d.id) : null,
+        ? photoProxyUrl(salt, 'prod', d.id) : null,
     })),
   };
 }
 
-/// The first available photo URL for a link's Open Graph preview
-/// (WhatsApp / chat apps show it as the link thumbnail). Returns null
-/// when the vendor has no category photo.
-function ogImageFor(catalog, bucketName, link) {
-  const salt = link.data.salt;
-  for (const c of catalog.categories || []) {
-    if (c.photoUrl) return c.photoUrl;
-  }
-  void bucketName; void salt;
-  return null;
-}
+
 
 module.exports = {
   MAX_PRODUCTS_PUBLISHED,
@@ -418,9 +404,9 @@ module.exports = {
   linkState,
   linkError,
   buildCatalog,
-  slugifyBusinessName,
+  LINK_SLUG,
   buildToken,
-  ogImageFor,
+  photoProxyUrl,
   publishPhotos,
   collectPhotos,
 };

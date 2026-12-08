@@ -92,10 +92,10 @@ void _catalogTextTests() {
   test('is professional: business name + the ONE link + no-login note',
       () {
     final t = buildCatalogShareText(
-        'Bansri Novelty', 'https://outlets-4616d.web.app/c/bansri-novelty-abc');
+        'Bansri Novelty', 'https://outlets-4616d.web.app/c/outlets-abc123');
     expect(t, contains('*Bansri Novelty* - Wholesale Catalog'));
     expect(
-        t, contains('https://outlets-4616d.web.app/c/bansri-novelty-abc'));
+        t, contains('https://outlets-4616d.web.app/c/outlets-abc123'));
     expect(t, contains('No app or login needed'));
     expect(t, contains('Sent securely via OUTLET.'));
   });
