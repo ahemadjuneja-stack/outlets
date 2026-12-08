@@ -11,7 +11,8 @@ import '../config/build_config.dart';
 /// reused / revoked through Cloud Functions. NO EXPIRY: the link works
 /// until the vendor revokes or regenerates it. Every device can re-read
 /// the same link, so "Share" always sends the SAME professional URL:
-///   <SHARE_CATALOG_BASE_URL>/c/<shop-slug>-<random>
+///   <SHARE_CATALOG_BASE_URL>/c/outlets-<random>
+/// ("outlets" is fixed OUTLET branding - never the shop name.)
 class ShareLinkInfo {
   final String token;
   final String slug;
@@ -27,8 +28,8 @@ class ShareLinkInfo {
 
   bool get revoked => revokedAt != null;
 
-  /// The full customer URL. [token] already contains the shop slug:
-  /// "bansri-novelty-3f9c..." -> .../c/bansri-novelty-3f9c...
+  /// The full customer URL. [token] already carries the fixed "outlets"
+  /// slug: "outlets-3f9c..." -> .../c/outlets-3f9c...
   String get url => '${BuildConfig.shareCatalogBaseUrl}/c/$token';
 
   factory ShareLinkInfo.fromMap(Map<String, dynamic> m) => ShareLinkInfo(

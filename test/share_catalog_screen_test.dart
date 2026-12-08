@@ -66,13 +66,18 @@ void main() {
     expect(launchedUris.length, 1);
     expect(launchedUris.first.scheme, 'whatsapp');
     final shared = launchedUris.first.queryParameters['text']!;
-    // The token (slug + random) rides in the URL; the business name is
-    // fetched from the account doc (OUTLET fallback without Firestore).
-    expect(shared,
-        contains('/c/bansri-novelty-${'a1' * 16}'));
+    // The token rides in the URL (fixed "outlets" branding); the
+    // business name is fetched from the account doc (OUTLET fallback
+    // without Firestore).
+    expect(shared, contains('/c/outlets-${'a1' * 16}'));
     expect(shared, contains('OUTLET'));
     expect(systemShares, isEmpty,
         reason: 'WhatsApp present -> no system sheet fallback');
+
+    // The link is live ON THE SCREEN immediately - the vendor does NOT
+    // have to leave and re-enter the screen to see / re-share it.
+    expect(find.text('Your catalog link is active'), findsOneWidget);
+    expect(find.textContaining('/c/outlets-'), findsOneWidget);
   });
 
   testWidgets('an ACTIVE link is reused verbatim - same URL, same device',
@@ -81,7 +86,7 @@ void main() {
     await pumpScreen(tester, service);
 
     expect(find.text('Your catalog link is active'), findsOneWidget);
-    expect(find.textContaining('/c/bansri-novelty-'), findsOneWidget);
+    expect(find.textContaining('/c/outlets-'), findsOneWidget);
     // NO expiry copy anywhere.
     expect(find.textContaining('24 hour'), findsNothing);
     expect(find.textContaining('Expires'), findsNothing);
@@ -95,7 +100,7 @@ void main() {
         reason: 'an active link is NEVER re-created');
     expect(launchedUris.length, 1);
     expect(launchedUris.first.queryParameters['text'],
-        contains('/c/bansri-novelty-${'a1' * 16}'));
+        contains('/c/outlets-${'a1' * 16}'));
   });
 
   testWidgets('WhatsApp missing -> the SYSTEM share sheet gets the text',
@@ -120,7 +125,7 @@ void main() {
     expect(systemShares.length, 1,
         reason: 'the system sheet is the fallback, same text');
     expect(systemShares.first,
-        contains('/c/bansri-novelty-${'a1' * 16}'));
+        contains('/c/outlets-${'a1' * 16}'));
     // NO clipboard anywhere in the flow.
     expect(systemShares.first.contains('copied'), isFalse);
   });
@@ -188,8 +193,8 @@ class _FakeShareCatalogService extends ShareCatalogService {
     this.throwOnCreate = false,
   }) : link = hasLink
             ? ShareLinkInfo(
-                token: 'bansri-novelty-${'a1' * 16}',
-                slug: 'bansri-novelty',
+                token: 'outlets-${'a1' * 16}',
+                slug: 'outlets',
                 createdAt: DateTime.now().millisecondsSinceEpoch,
               )
             : null;
@@ -200,7 +205,7 @@ class _FakeShareCatalogService extends ShareCatalogService {
   int revokeCalls = 0;
   bool lastCreateRegenerate = false;
 
-  String get token => 'bansri-novelty-${'a1' * 16}';
+  String get token => 'outlets-${'a1' * 16}';
 
   final _controller = StreamController<ShareLinkInfo?>.broadcast();
 
@@ -213,7 +218,7 @@ class _FakeShareCatalogService extends ShareCatalogService {
     }
     link = ShareLinkInfo(
       token: token,
-      slug: 'bansri-novelty',
+      slug: 'outlets',
       createdAt: DateTime.now().millisecondsSinceEpoch,
     );
     return link!;
@@ -224,7 +229,7 @@ class _FakeShareCatalogService extends ShareCatalogService {
     revokeCalls++;
     link = ShareLinkInfo(
       token: token,
-      slug: 'bansri-novelty',
+      slug: 'outlets',
       createdAt: DateTime.now().millisecondsSinceEpoch,
       revokedAt: DateTime.now().millisecondsSinceEpoch,
     );

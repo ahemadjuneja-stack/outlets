@@ -5,12 +5,13 @@
 // WHY: WhatsApp and other chat apps render a link preview from the
 // Open Graph tags in the page HTML. The catalog is a static SPA whose
 // tags cannot vary per vendor, so Hosting rewrites /c/** to THIS
-// function, which returns the very same SPA shell with per-vendor OG
-// tags injected:
-//   og:title       -> the vendor's business name
+// function, which returns the very same SPA shell with OG tags
+// injected. Branding is consistently OUTLET (never the vendor's shop
+// name):
+//   og:title       -> "Catalog - OUTLET"
 //   og:description -> professional invite copy
-//   og:image       -> the vendor's first category photo (public Storage
-//                     thumbnail published with the link)
+//   og:image       -> the vendor's first category photo (served by
+//                     the same-origin /api/photo proxy)
 // The page itself has NO login and NO popups - a human gets the exact
 // same catalog app; only the <head> gains meta tags.
 //
@@ -112,27 +113,22 @@ async function resolveOg({ db, bucketName, token, pageUrl, hostingBase }) {
     if (!link.exists || link.data().tokenHash !== hash || link.data().revokedAt != null) {
       return generic;
     }
-    const account = await db.doc(`vendors/${uid}/account/main`).get();
-    const name = account.exists ? String(account.data().name || '') : '';
-    const city = account.exists ? String(account.data().city || '') : '';
-    const title = name || 'Catalog - OUTLET';
-    const description = city
-      ? `${title}, ${city} - browse our full catalog and place your order online. No login needed.`
-      : `${title} - browse our full catalog and place your order online. No login needed.`;
+    // OUTLET branding everywhere - never the vendor's shop name. The
+    // first category photo (via the same-origin proxy) is the preview
+    // thumbnail; it is optional.
     let image = null;
     try {
       const cats = await db.collection(`vendors/${uid}/categories`)
         .where('deleted', '==', false).limit(5).get();
       for (const d of cats.docs || []) {
         if (d.data().photoBase64) {
-          const objectPath = encodeURIComponent(
-            `share/${link.data().salt}/cat_${d.id}.jpg`);
-          image = `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${objectPath}?alt=media`;
+          image = `${hostingBase}/api/photo?s=${link.data().salt}&f=cat_${d.id}.jpg`;
           break;
         }
       }
     } catch (_) { /* og:image is optional */ }
-    return { title, description, image, url: pageUrl, fallbackUrl: pageUrl };
+    void bucketName;
+    return { title: generic.title, description: generic.description, image, url: pageUrl, fallbackUrl: pageUrl };
   } catch (_) {
     return generic;
   }

@@ -14,9 +14,12 @@ const http = require('../src/http');
 
 const NOW = 1765000000000; // fixed clock
 
-// A stable 32-hex suffix so the slug token is deterministic.
+// A stable 32-hex suffix so the token is deterministic.
 const HEX32 = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6';
-const TOKEN = `bansri-novelty-${HEX32}`;
+const TOKEN = `outlets-${HEX32}`;
+// A LEGACY token from before the fixed "outlets" slug: still valid -
+// the hash lookup never parses the slug.
+const LEGACY_TOKEN = `beauty-store-${'b1'.repeat(16)}`;
 
 function makeRes() {
   const res = {
@@ -31,7 +34,7 @@ function makeRes() {
 
 async function seedLink(db, { uid = 'v1', token = TOKEN, revoked = false, orderCount = 0 } = {}) {
   await db.doc(`vendors/${uid}/shareLink/main`).set({
-    slug: 'bansri-novelty',
+    slug: 'outlets',
     token,
     tokenHash: tokens.hashToken(token),
     salt: 'salt1',
@@ -45,7 +48,7 @@ async function seedLink(db, { uid = 'v1', token = TOKEN, revoked = false, orderC
 }
 
 async function seedCatalog(db, uid) {
-  await db.doc(`vendors/${uid}/account/main`).set({ name: 'Bansri Novelty', city: 'Anjar' });
+  await db.doc(`vendors/${uid}/account/main`).set({ name: 'Beauty Store', city: 'Rajkot' });
   await db.doc(`vendors/${uid}/categories/c1`).set({ name: 'Tees', photoBase64: null, deleted: false, sortIndex: 1 });
   await db.doc(`vendors/${uid}/subcategories/s1`).set({ categoryId: 'c1', name: 'Round', photoBase64: null, deleted: false, sortIndex: 1 });
   await db.doc(`vendors/${uid}/products/p1`).set({
@@ -74,20 +77,22 @@ const orderBody = (over = {}) => ({
 });
 
 describe('single link creation (v2)', () => {
-  test('createOrGetLink builds a SLUG token and ONE doc at shareLink/main', async () => {
+  test('createOrGetLink builds an OUTLETS-branded token - NEVER the shop name', async () => {
     const db = new FakeFirestore();
     const bucket = new FakeBucket('my-bucket');
     await seedCatalog(db, 'v1');
     const link = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
 
-    // "<shop-slug>-<32 hex>" - professional and unguessable.
-    expect(link.token).toMatch(/^bansri-novelty-[0-9a-f]{32}$/);
+    // Fixed "outlets" branding: /c/outlets-<32 hex> - the vendor's shop
+    // name ("Beauty Store") must NEVER appear in the URL.
+    expect(link.token).toMatch(/^outlets-[0-9a-f]{32}$/);
+    expect(link.token).not.toContain('beauty');
     expect(link.reused).toBe(false);
     expect(link.revokedAt).toBeNull();
 
     const stored = db.docs.get('vendors/v1/shareLink/main');
     expect(stored.tokenHash).toBe(tokens.hashToken(link.token));
-    expect(stored.slug).toBe('bansri-novelty');
+    expect(stored.slug).toBe('outlets');
     expect(stored.salt).toMatch(/^[0-9a-f]{32}$/);
     expect(stored.createdAt).toBe(NOW);
     expect(stored.revokedAt).toBeNull();
@@ -126,7 +131,7 @@ describe('single link creation (v2)', () => {
     const second = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW + 1000, regenerate: true });
     expect(second.reused).toBe(false);
     expect(second.token).not.toBe(first.token);
-    expect(second.token).toMatch(/^bansri-novelty-[0-9a-f]{32}$/);
+    expect(second.token).toMatch(/^outlets-[0-9a-f]{32}$/);
 
     // The OLD token is dead: its index entry is gone, the old link doc
     // was replaced, the old Storage folder deleted, the new salt differs.
@@ -152,13 +157,19 @@ describe('single link creation (v2)', () => {
     expect(db.docs.get('vendors/v1/shareLink/main').revokedAt).toBeNull();
   });
 
-  test('slugifyBusinessName: professional slugs from messy names', () => {
-    expect(share.slugifyBusinessName('Bansri Novelty')).toBe('bansri-novelty');
-    expect(share.slugifyBusinessName('  Sharma & SONS!  ')).toBe('sharma-sons');
-    expect(share.slugifyBusinessName('मेरी दुकान')).toBe('outlet'); // non-ASCII -> fallback
-    expect(share.slugifyBusinessName('')).toBe('outlet');
-    expect(share.slugifyBusinessName('A'.repeat(80))).toBe('a'.repeat(40));
-    expect(share.slugifyBusinessName('--Weird--Name--')).toBe('weird-name');
+  test('buildToken: fixed outlets branding, unguessable', () => {
+    const t1 = share.buildToken();
+    const t2 = share.buildToken();
+    expect(t1).toMatch(/^outlets-[0-9a-f]{32}$/);
+    expect(t1).not.toBe(t2);
+  });
+
+  test('a LEGACY shop-slug token still resolves (no parsing, hash only)', async () => {
+    const db = new FakeFirestore();
+    await seedLink(db, { token: LEGACY_TOKEN });
+    const found = await share.findLinkByToken(db, LEGACY_TOKEN);
+    expect(found.uid).toBe('v1');
+    expect(share.linkState(found.data, NOW)).toBe('active');
   });
 
   test('createOrGetLink republishes thumbnails when a sweep cleared them', async () => {
@@ -185,7 +196,7 @@ describe('token resolution (two plain GETs - the root-cause fix)', () => {
     const found = await share.findLinkByToken(db, TOKEN);
     expect(found.uid).toBe('v1');
     expect(found.linkId).toBe('main');
-    expect(found.data.slug).toBe('bansri-novelty');
+    expect(found.data.slug).toBe('outlets');
     expect(await share.findLinkByToken(db, 'wrong-token')).toBeNull();
   });
 
@@ -237,7 +248,7 @@ describe('token resolution (two plain GETs - the root-cause fix)', () => {
 });
 
 describe('buildCatalog (v2)', () => {
-  test('exposes ONLY public fields - and NO expiry field', async () => {
+  test('exposes ONLY public fields - OUTLET link branding + proxy photo URLs', async () => {
     const db = new FakeFirestore();
     await seedLink(db, {});
     await seedCatalog(db, 'v1');
@@ -245,15 +256,18 @@ describe('buildCatalog (v2)', () => {
     const catalog = await share.buildCatalog({
       db, bucketName: 'my-bucket', uid: 'v1', link,
     });
-    expect(catalog.business.name).toBe('Bansri Novelty');
-    expect(catalog.business.city).toBe('Anjar');
+    // The shop's own name still identifies the catalog page (customer
+    // context) - only the LINK and PREVIEW carry the OUTLET branding.
+    expect(catalog.business.name).toBe('Beauty Store');
+    expect(catalog.business.city).toBe('Rajkot');
     const p = catalog.products.find((x) => x.id === 'p1');
     expect(p.name).toBe('Tee');
     expect(p.rate).toBe(100);
     expect(p.variants).toEqual(['A', 'B']);
     expect(p.stockOutVariants).toEqual(['B']);
-    expect(p.photoUrl).toContain('https://firebasestorage.googleapis.com/v0/b/my-bucket/o/');
-    expect(p.photoUrl).toContain('alt=media');
+    // Photos are SAME-ORIGIN proxy URLs under the link's salt.
+    expect(p.photoUrl).toBe('/api/photo?s=salt1&f=prod_p1.jpg');
+    expect(catalog.categories.find((c) => c.id === 'c1').photoUrl).toBeNull();
     // base64 photos never leave; there is no photoBase64 key at all.
     const json = JSON.stringify(catalog);
     expect(json).not.toContain('photoBase64');
@@ -279,7 +293,7 @@ describe('getCatalog (through the HTTP handler)', () => {
     const res = await call(db);
     expect(res.statusCode).toBe(200);
     expect(res.headers['Access-Control-Allow-Origin']).toBe('*');
-    expect(res.body.business.name).toBe('Bansri Novelty');
+    expect(res.body.business.name).toBe('Beauty Store');
   });
 
   test('the link still works a YEAR later (no expiry)', async () => {
@@ -288,7 +302,7 @@ describe('getCatalog (through the HTTP handler)', () => {
     await seedCatalog(db, 'v1');
     const res = await call(db);
     expect(res.statusCode).toBe(200);
-    expect(res.body.business.name).toBe('Bansri Novelty');
+    expect(res.body.business.name).toBe('Beauty Store');
   });
 
   test('revoked token -> 410 link-revoked', async () => {

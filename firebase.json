@@ -20,6 +20,10 @@
         "function": "getCatalog"
       },
       {
+        "source": "/api/photo",
+        "function": "catalogPhoto"
+      },
+      {
         "source": "/api/submitOrder",
         "function": "submitOrder"
       },

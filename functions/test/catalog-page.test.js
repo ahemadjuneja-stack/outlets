@@ -1,16 +1,18 @@
 'use strict';
 
 // Tests for the /c/<token> page serving (Open Graph injection) - the
-// WhatsApp preview: og:title = the vendor's business name, og:image =
-// the first category photo. The PAGE itself is the same SPA shell; only
-// the <head> gains meta tags. Everything is best-effort: a broken
-// lookup degrades to the generic OUTLET branding, never an error page.
+// WhatsApp preview. Branding is consistently OUTLET (never the shop
+// name): og:title = "Catalog - OUTLET", og:image = the first category
+// photo via the same-origin /api/photo proxy. The PAGE itself is the
+// same SPA shell; only the <head> gains meta tags. Everything is
+// best-effort: a broken lookup degrades to the generic OUTLET
+// branding, never an error page.
 
 const { FakeFirestore } = require('./helpers/fake-firestore');
 const catalogPage = require('../src/catalog-page');
 const tokens = require('../src/tokens');
 
-const TOKEN = `bansri-novelty-${'a1'.repeat(16)}`;
+const TOKEN = `outlets-${'a1'.repeat(16)}`;
 const SHELL = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -37,29 +39,27 @@ function makeRes() {
   return res;
 }
 
-const STORAGE_IMG = 'share%2Fsalt1%2Fcat_c1.jpg';
-
 async function seedActiveVendor(db, {
-  name = 'Bansri Novelty',
-  city = 'Anjar',
+  name = 'Beauty Store',
+  city = 'Rajkot',
   revoked = false,
   withPhoto = true,
 } = {}) {
   await db.doc(`shareTokens/${tokens.hashToken(TOKEN)}`).set({ uid: 'v1', createdAt: 1 });
   await db.doc('vendors/v1/shareLink/main').set({
-    slug: 'bansri-novelty', token: TOKEN,
+    slug: 'outlets', token: TOKEN,
     tokenHash: tokens.hashToken(TOKEN), salt: 'salt1',
     createdAt: 1, revokedAt: revoked ? 2 : null, orderCount: 0,
   });
   await db.doc('vendors/v1/account/main').set({ name, city });
   if (withPhoto) {
     await db.doc('vendors/v1/categories/c1')
-      .set({ name: 'Tees', photoBase64: 'aGVsbG8=', deleted: false });
+      .set({ name: 'Cosmetic', photoBase64: 'aGVsbG8=', deleted: false });
   }
 }
 
 describe('catalogPage (Open Graph injection)', () => {
-  test('injects the business name + first category photo as OG tags', async () => {
+  test('OUTLET branding: og:title is "Catalog - OUTLET", never the shop name', async () => {
     const db = new FakeFirestore();
     await seedActiveVendor(db, {});
 
@@ -67,10 +67,23 @@ describe('catalogPage (Open Graph injection)', () => {
       db, bucketName: 'b', token: TOKEN,
       pageUrl: 'https://proj.web.app/c/TOKEN', hostingBase: 'https://proj.web.app',
     });
-    expect(og.title).toBe('Bansri Novelty');
-    expect(og.description).toContain('Bansri Novelty, Anjar');
-    expect(og.image).toContain(STORAGE_IMG);
-    expect(og.image).toContain('alt=media');
+    expect(og.title).toBe('Catalog - OUTLET');
+    expect(og.description).toBe(
+      'Browse our full catalog and place your order online. No login needed.');
+    // The shop name / city NEVER leaks into the preview.
+    expect(JSON.stringify(og)).not.toContain('Beauty Store');
+    expect(JSON.stringify(og)).not.toContain('Rajkot');
+  });
+
+  test('og:image is the first category photo through the same-origin proxy', async () => {
+    const db = new FakeFirestore();
+    await seedActiveVendor(db, {});
+
+    const og = await catalogPage.resolveOg({
+      db, bucketName: 'b', token: TOKEN,
+      pageUrl: 'https://proj.web.app/c/TOKEN', hostingBase: 'https://proj.web.app',
+    });
+    expect(og.image).toBe('https://proj.web.app/api/photo?s=salt1&f=cat_c1.jpg');
   });
 
   test('unknown token -> generic OUTLET branding (page still loads)', async () => {
@@ -128,8 +141,8 @@ describe('catalogPage (Open Graph injection)', () => {
       await handler({ url: `/c/${TOKEN}`, headers: {} }, res);
       expect(res.statusCode).toBe(200);
       expect(res.headers['Content-Type']).toContain('text/html');
-      expect(res.text).toContain('og:title" content="Bansri Novelty"');
-      expect(res.text).toContain('og:image" content="https://firebasestorage.googleapis.com');
+      expect(res.text).toContain('og:title" content="Catalog - OUTLET"');
+      expect(res.text).toContain('og:image" content="https://proj.web.app/api/photo?s=salt1&amp;f=cat_c1.jpg"');
     } finally {
       global.fetch = origFetch;
     }
@@ -148,7 +161,7 @@ describe('catalogPage (Open Graph injection)', () => {
       const res = makeRes();
       await handler({ url: `/c/${TOKEN}`, headers: {} }, res);
       expect(res.statusCode).toBe(200);
-      expect(res.text).toContain('og:title" content="Bansri Novelty"');
+      expect(res.text).toContain('og:title" content="Catalog - OUTLET"');
       expect(res.text).toContain('http-equiv="refresh"');
     } finally {
       global.fetch = origFetch;
