@@ -113,9 +113,17 @@ class UpdateService {
     // offer an APK the app cannot install. Updates come from the Play Store.
     if (!BuildConfig.otaEnabled) return null;
 
-    // 0) Remote Config override - the ADMIN can force an update instantly
-    //    from the Firebase console (latestVersionCode + apkDownloadUrl +
-    //    updateRequired) without waiting for a CI release.
+    // 0) Remote Config override - the ADMIN can force an emergency
+    //    update instantly from the Firebase console (latestVersionCode +
+    //    apkDownloadUrl + updateRequired) without waiting for a CI
+    //    release. NOTE: this must NOT short-circuit the GitHub check
+    //    below. The old early `return` meant that once any stale
+    //    latest_version_code was left in Remote Config, /releases/latest
+    //    was never read again and every newer GitHub release was
+    //    invisible - the OTA silently died for everyone. Remote Config
+    //    is now only a CANDIDATE and wins only when strictly newer
+    //    (see pickUpdate).
+    AppUpdate? rcUpdate;
     try {
       final rc = RemoteConfigService.I;
       if (forceRefresh) {
@@ -124,7 +132,7 @@ class UpdateService {
       final code = rc.latestVersionCode;
       final url = rc.apkDownloadUrl;
       if (code > 0 && url.isNotEmpty) {
-        return AppUpdate(
+        rcUpdate = AppUpdate(
           versionCode: code,
           versionName: 'v$code',
           apkUrl: url,
@@ -134,8 +142,9 @@ class UpdateService {
       }
     } catch (_) {}
 
-    // 1) GitHub Releases - the automatic path (CI creates a release on
-    //    every push to main, so this is always current).
+    // 1) GitHub Releases - the automatic path (a version tag push
+    //    creates a release, so this is always current).
+    AppUpdate? ghUpdate;
     try {
       beginEtagCheck(); // held ETag from an older check is stale now
       String? etag;
@@ -155,50 +164,22 @@ class UpdateService {
           receiveTimeout: const Duration(seconds: 20),
         ),
       );
-      if (r.statusCode == 304) return null; // nothing changed since last check
-      if (r.statusCode == 200 && r.data is Map) {
-        final newEtag = r.headers.value('etag');
+      if (r.statusCode == 304) {
+        ghUpdate = null; // nothing changed since the last full check
+      } else if (r.statusCode == 200 && r.data is Map) {
         // HOLD, not save: committing before the prompt was actually
         // shown is what silently hid updates (304 forever after).
-        holdEtag(newEtag);
-        final d = r.data as Map;
-        final tag = (d['tag_name'] ?? '').toString();
-        final build =
-            int.tryParse(RegExp(r'build(\d+)').firstMatch(tag)?.group(1) ?? '');
-        final assets = (d['assets'] as List?) ?? const [];
-        String apk = '';
-        String apkArm64 = '';
-        for (final a in assets) {
-          final name = (a['name'] ?? '').toString();
-          if (!name.endsWith('.apk')) continue;
-          final url = (a['browser_download_url'] ?? '').toString();
-          if (url.isEmpty) continue;
-          // CI ships a small arm64 build (~3x smaller) plus a universal
-          // fallback. Prefer arm64 - virtually every phone is arm64 and the
-          // smaller file survives slow / flaky networks far better.
-          if (name.contains('arm64')) {
-            apkArm64 = url;
-          } else if (apk.isEmpty) {
-            apk = url;
-          }
-        }
-        if (apkArm64.isNotEmpty) apk = apkArm64;
-        if (build != null && build > 0 && apk.isNotEmpty) {
-          var notes = (d['body'] ?? '').toString();
-          final cut = notes.indexOf('OTA note:');
-          if (cut >= 0) notes = notes.substring(0, cut).trim();
-          return AppUpdate(
-            versionCode: build,
-            versionName: (d['name'] ?? tag).toString(),
-            apkUrl: apk,
-            forceUpdate: false,
-            releaseNotes: notes,
-          );
-        }
+        holdEtag(r.headers.value('etag'));
+        ghUpdate = parseGitHubRelease(r.data as Map);
       }
     } catch (_) {}
 
+    final best = pickUpdate(rcUpdate, ghUpdate);
+    if (best != null) return best;
+
     // 2) Firestore fallback (manual config, kept for compatibility).
+    //    Only reached when BOTH Remote Config and GitHub produced
+    //    nothing (e.g. GitHub API rate-limit while offline defaults).
     try {
       final snap = await FirebaseFirestore.instance
           .doc('app_config/version')
@@ -218,6 +199,66 @@ class UpdateService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Which candidate wins: the GitHub release or the admin's Remote
+  /// Config override. Remote Config only wins when STRICTLY newer -
+  /// a stale Remote Config value must never hide a newer GitHub
+  /// release (that early return used to kill the OTA for everyone
+  /// until the flag was manually cleared).
+  @visibleForTesting
+  static AppUpdate? pickUpdate(AppUpdate? rc, AppUpdate? gh) {
+    if (rc != null && (gh == null || rc.versionCode > gh.versionCode)) {
+      return rc;
+    }
+    return gh;
+  }
+
+  /// Parses the GitHub `/releases/latest` JSON into an [AppUpdate].
+  ///
+  /// Tag format: `v<version>-build<number>` (CI REFUSES a tag whose
+  /// `build<N>` does not match the pubspec build number, so the parse
+  /// can trust it). APK assets are uploaded by CI as
+  /// `outlet-v<build>-arm64.apk` (~20 MB, preferred) and
+  /// `outlet-v<build>-full.apk` (universal fallback); any other asset
+  /// is ignored. Returns null when the release carries no usable
+  /// build number or no APK at all (never an exception).
+  @visibleForTesting
+  static AppUpdate? parseGitHubRelease(Map d) {
+    final tag = (d['tag_name'] ?? '').toString();
+    final build =
+        int.tryParse(RegExp(r'build(\d+)').firstMatch(tag)?.group(1) ?? '');
+    // `is List` (not `as List?`): a malformed payload must produce a
+    // null result, never a cast exception.
+    final assets = d['assets'] is List ? d['assets'] as List : const [];
+    String apk = '';
+    String apkArm64 = '';
+    for (final a in assets) {
+      final name = (a['name'] ?? '').toString();
+      if (!name.endsWith('.apk')) continue;
+      final url = (a['browser_download_url'] ?? '').toString();
+      if (url.isEmpty) continue;
+      // CI ships a small arm64 build (~3x smaller) plus a universal
+      // fallback. Prefer arm64 - virtually every phone is arm64 and the
+      // smaller file survives slow / flaky networks far better.
+      if (name.contains('arm64')) {
+        apkArm64 = url;
+      } else if (apk.isEmpty) {
+        apk = url;
+      }
+    }
+    if (apkArm64.isNotEmpty) apk = apkArm64;
+    if (build == null || build <= 0 || apk.isEmpty) return null;
+    var notes = (d['body'] ?? '').toString();
+    final cut = notes.indexOf('OTA note:');
+    if (cut >= 0) notes = notes.substring(0, cut).trim();
+    return AppUpdate(
+      versionCode: build,
+      versionName: (d['name'] ?? tag).toString(),
+      apkUrl: apk,
+      forceUpdate: false,
+      releaseNotes: notes,
+    );
   }
 
   static Future<AppUpdate?> hasNewer({bool forceRefresh = false}) async {
@@ -286,8 +327,15 @@ class UpdateService {
 /// "Later" unless forceUpdate is set, and never while a cart has items.
 /// Called on app open, after login, periodically and on app resume -
 /// safe to call repeatedly, it never stacks gates.
+///
+/// [manual] is the user-initiated "Check for Updates" path and behaves
+/// differently on purpose: a remembered "Later" is ignored (the user
+/// explicitly asked), the open-cart guard is skipped (the vendor is in
+/// control, and the prompt stays skippable) and "nothing new" is
+/// ANSWERED with a snackbar instead of silence - a silent manual
+/// button looks exactly like a broken one.
 Future<void> backgroundUpdateCheck(BuildContext context,
-    {bool forceRefresh = false}) async {
+    {bool forceRefresh = false, bool manual = false}) async {
   if (!BuildConfig.otaEnabled) return;
   if (UpdateService._busy || UpdateService.gateVisible) return;
   UpdateService._busy = true;
@@ -298,12 +346,20 @@ Future<void> backgroundUpdateCheck(BuildContext context,
       // Nothing newer / no update at all: nothing could be hidden, so
       // the held ETag may be saved - future checks become free 304s.
       await UpdateService.commitPendingEtag();
+      if (manual && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('You are on the latest version of OUTLET')),
+        );
+      }
       return;
     }
 
     // "Later" means later - do not show the same prompt again on every
-    // resume. A newer version gets a fresh prompt; forced ones ignore it.
-    if (!update.forceUpdate) {
+    // resume. MANUAL checks ignore this: tapping "Check for Updates"
+    // is an explicit request, and silently ignoring it (what the old
+    // code did) is indistinguishable from a dead button.
+    if (!manual && !update.forceUpdate) {
       try {
         final prefs = await SharedPreferences.getInstance();
         if ((prefs.getInt(UpdateService.laterVersionKey) ?? 0) ==
@@ -319,12 +375,17 @@ Future<void> backgroundUpdateCheck(BuildContext context,
     await UpdateService.preDownload(update); // silent, ignore failures
     if (!context.mounted) return; // no commit: the prompt still owes a showing
 
-    // Never interrupt an open cart - a vendor placing an order must not
-    // be pushed into the Android installer mid-checkout. NO ETag commit
-    // here: the update must still show once the cart is empty.
-    try {
-      if ((await LocalDb.I.cartItems()).isNotEmpty) return;
-    } catch (_) {}
+    // Never interrupt an open cart on an AUTOMATIC check - a vendor
+    // placing an order must not be pushed into the Android installer
+    // mid-checkout. A MANUAL check is the vendor's own request, so the
+    // prompt still shows (and stays skippable with "Later").
+    // NO ETag commit in either case: the update must still show once
+    // the cart is empty.
+    if (!manual) {
+      try {
+        if ((await LocalDb.I.cartItems()).isNotEmpty) return;
+      } catch (_) {}
+    }
 
     _openGate(context, update);
   } finally {
@@ -347,10 +408,12 @@ void _openGate(BuildContext context, AppUpdate update) {
       .whenComplete(() => UpdateService.gateVisible = false);
 }
 
-/// Manual check from the Godown menu - bypasses the ETag cache so it
-/// always talks to GitHub fresh.
+/// Manual check from Settings (and the Godown menu) - bypasses the
+/// ETag cache so it always talks to GitHub fresh, ignores a remembered
+/// "Later" and always answers the user: the update prompt, or a clear
+/// "you are on the latest version" snackbar.
 Future<void> checkForUpdateAndPrompt(BuildContext context) =>
-    backgroundUpdateCheck(context, forceRefresh: true);
+    backgroundUpdateCheck(context, forceRefresh: true, manual: true);
 
 /// Full-screen update prompt. "Later" is available unless the admin set
 /// forceUpdate; the APK is pre-downloaded in the background so the

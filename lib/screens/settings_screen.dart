@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app_theme.dart';
+import '../config/build_config.dart';
 import '../data/pin_service.dart';
 import '../data/remote_config_service.dart';
+import '../data/update_service.dart';
 import '../state/auth_provider.dart';
 import '../state/settings_provider.dart';
 import '../widgets/pin_gate.dart';
@@ -184,6 +186,15 @@ class SettingsScreen extends StatelessWidget {
             },
           ),
           const SizedBox(height: 14),
+          // "Check for Updates" - the MANUAL OTA check. The app checks
+          // automatically (open / resume / every ~12 min), but the user
+          // must ALSO be able to force a check right now instead of
+          // hunting for it in the Godown overflow menu. Store builds
+          // are updated by Play and hide this tile (otaEnabled false).
+          if (BuildConfig.otaEnabled) ...[
+            const _UpdateCheckTile(),
+            const SizedBox(height: 14),
+          ],
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 8),
             child: Text(
@@ -267,6 +278,69 @@ class SettingsScreen extends StatelessWidget {
         ],
       ),
     ));
+  }
+}
+
+/// Manual OTA check tile. The check itself is `checkForUpdateAndPrompt`
+/// (forceRefresh: true, manual: true): it always talks to GitHub fresh,
+/// ignores a remembered "Later" and always answers the user - the
+/// update prompt, or a "you are on the latest version" snackbar.
+/// The spinner stays up until the gate closes, so the tap is never
+/// left wondering.
+class _UpdateCheckTile extends StatefulWidget {
+  const _UpdateCheckTile();
+
+  @override
+  State<_UpdateCheckTile> createState() => _UpdateCheckTileState();
+}
+
+class _UpdateCheckTileState extends State<_UpdateCheckTile> {
+  bool _busy = false;
+
+  Future<void> _check() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      // checkForUpdateAndPrompt never throws: everything inside is
+      // guarded, and "no update" is reported via the snackbar.
+      await checkForUpdateAndPrompt(context);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border, width: 1.2),
+      ),
+      child: ListTile(
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+        leading: const Icon(Icons.system_update_alt,
+            size: 28, color: AppColors.accent),
+        title: const Text('Check for Updates',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        subtitle: const Padding(
+          padding: EdgeInsets.only(top: 6, right: 8),
+          child: Text(
+            'Look for a newer OUTLET version right now. The app also checks by itself on open and on resume.',
+            style: TextStyle(fontSize: 13.5, color: AppColors.textDim, height: 1.4),
+          ),
+        ),
+        trailing: _busy
+            ? const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              )
+            : const Icon(Icons.chevron_right),
+        onTap: _busy ? null : _check,
+      ),
+    );
   }
 }
 
