@@ -17,6 +17,9 @@ import 'order_detail_screen.dart';
 /// completed orders move to "Done". Tap an order to open the full
 /// packing view with product photos (one photo per product, variants
 /// listed inside), customer notes and per-item stock tools.
+///
+/// EMBEDDED: rendered INSIDE the Orders tab (Orders | Incoming segment,
+/// see OrdersTabScreen) - no Scaffold/AppBar of its own.
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
 
@@ -48,29 +51,27 @@ class _OrdersScreenState extends State<OrdersScreen> {
       _ => orders.where((o) => o.isOpen).toList(),
     };
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Customer Orders')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _chip('Pending', 'new', orders.where((o) => o.isOpen).length),
-                  const SizedBox(width: 10),
-                  _chip('Done', 'packed', orders.where((o) => o.isPacked).length),
-                  const SizedBox(width: 10),
-                  _chip('Cancelled', 'cancelled',
-                      orders.where((o) => o.isCancelled).length),
-                  const SizedBox(width: 10),
-                  _chip('All', 'all', orders.length),
-                ],
-              ),
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _chip('Pending', 'new', orders.where((o) => o.isOpen).length),
+                const SizedBox(width: 10),
+                _chip('Done', 'packed', orders.where((o) => o.isPacked).length),
+                const SizedBox(width: 10),
+                _chip('Cancelled', 'cancelled',
+                    orders.where((o) => o.isCancelled).length),
+                const SizedBox(width: 10),
+                _chip('All', 'all', orders.length),
+              ],
             ),
           ),
-          Expanded(
+        ),
+        Expanded(
             child: filtered.isEmpty
                 ? const EmptyState(
                     icon: Icons.receipt_long_outlined,
@@ -92,9 +93,8 @@ class _OrdersScreenState extends State<OrdersScreen> {
                       itemBuilder: (_, i) => _tile(filtered[i], i),
                     ),
                   ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 

@@ -11,8 +11,9 @@ function generateShareToken() {
   return crypto.randomBytes(16).toString('hex');
 }
 
-/// SHA-256 hex of a token. This is the ONLY value stored in the
-/// shareLinks document - a database read can never leak working links.
+/// SHA-256 hex of a token. This is the ONLY value in the public
+/// shareTokens index (and verified again in the vendor's shareLink doc)
+/// - a database read can never leak working links.
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }

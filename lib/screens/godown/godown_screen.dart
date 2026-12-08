@@ -4,14 +4,17 @@ import 'package:provider/provider.dart';
 import '../../app_theme.dart';
 import '../../config/build_config.dart';
 import '../../data/update_service.dart';
+import '../../data/share_catalog.dart';
 import '../../state/auth_provider.dart';
 import '../../state/catalog_provider.dart';
 import '../../state/orders_provider.dart';
+import '../../utils/app_share.dart';
 import '../../widgets/common.dart';
 import 'inventory_screen.dart';
 import 'manage_categories_screen.dart';
-import 'orders_screen.dart';
+import 'orders_tab_screen.dart';
 import 'recently_deleted_screen.dart';
+import 'share_catalog_screen.dart';
 import '../settings_screen.dart';
 
 /// Godown tab - clean minimal home for shop staff:
@@ -34,6 +37,13 @@ class GodownScreen extends StatelessWidget {
         title: const BrandMark(height: 30),
         actions: [
           const SyncPill(),
+          // WhatsApp share of the catalog link (v2: one of the TWO share
+          // buttons in the whole app - this one and the order detail).
+          IconButton(
+            tooltip: 'Share catalog on WhatsApp',
+            icon: const Icon(Icons.share_outlined),
+            onPressed: () => _quickShareCatalog(context),
+          ),
           // Small Settings button on the Godown screen too.
           IconButton(
             tooltip: 'Settings',
@@ -71,6 +81,9 @@ class GodownScreen extends StatelessWidget {
         children: [
           // ---------------- Orders strip (first) ----------------
           _ordersStrip(context, orders.pendingCount),
+          const SizedBox(height: 12),
+          // ---------------- Share catalog link strip ----------------
+          _shareStrip(context),
           const SizedBox(height: 16),
           // ---------------- 1:1 square icons ----------------
           // (No Orders tile here - the Orders strip on top already
@@ -125,6 +138,77 @@ class GodownScreen extends StatelessWidget {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
   }
 
+  /// Quick share: reuses the vendor's single link (or creates it first)
+  /// and opens WhatsApp with the professional catalog message. NO
+  /// clipboard - the text arrives inside WhatsApp / the share sheet.
+  Future<void> _quickShareCatalog(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final uid = context.read<AuthProvider>().uid;
+    try {
+      final service = ShareCatalogService();
+      final link = await service.createOrGet();
+      final name = await fetchBusinessName(uid: uid);
+      await shareViaWhatsApp(buildCatalogShareText(name, link.url));
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(ShareCatalogService.describeError(e))),
+      );
+    }
+  }
+
+  /// "Share Catalog Link" strip: opens the single-link management
+  /// screen (link URL, WhatsApp share, Revoke, Create New Link).
+  Widget _shareStrip(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: AppColors.accent, width: 1.2),
+      ),
+      child: InkWell(
+        onTap: () => _go(context, const ShareCatalogScreen()),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          child: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: const BoxDecoration(
+                  color: AppColors.surface2,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: const Icon(Icons.share_outlined, size: 22, color: AppColors.accent),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Share Catalog Link',
+                        style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w800)),
+                    SizedBox(height: 2),
+                    Text(
+                      'One permanent link - share on WhatsApp',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textDim,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, size: 24, color: AppColors.textDim),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Orders section shown first on the Godown main screen, with a red
   /// badge/popup count of pending orders.
   Widget _ordersStrip(BuildContext context, int pending) {
@@ -136,7 +220,7 @@ class GodownScreen extends StatelessWidget {
         side: const BorderSide(color: AppColors.border, width: 1.2),
       ),
       child: InkWell(
-        onTap: () => _go(context, const OrdersScreen()),
+        onTap: () => _go(context, const OrdersTabScreen()),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
           child: Row(

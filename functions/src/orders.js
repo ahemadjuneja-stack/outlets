@@ -13,6 +13,11 @@ const LIMITS_SUBMIT_PER_IP = 8; // orders per 10 minutes per IP
 const LIMITS_SUBMIT_PER_TOKEN = 20; // orders per 10 minutes per link
 const LIMITS_CATALOG_PER_IP = 60; // catalog reads per 10 minutes per IP
 
+/// Customer tokens look like "<shop-slug>-<32 hex chars>" (lowercase
+/// ASCII + digits + hyphen, <= 120 chars). Anything else is 404 before
+/// any Firestore read.
+const TOKEN_RE = /^[A-Za-z0-9-]{8,120}$/;
+
 /// Applies a rate limit counter (fire-and-forget persistence is done by
 /// the caller through the returned next state). Returns true when the
 /// request is allowed, false when over the limit.
@@ -53,7 +58,7 @@ async function getCatalogForToken({ db, bucketName, token, ip, now }) {
   if (!(await checkRateLimit(db, 'catalog', ip, now, LIMITS_CATALOG_PER_IP))) {
     throw await rateLimitError('catalog');
   }
-  if (!token || String(token).length > 64) {
+  if (!token || !TOKEN_RE.test(String(token))) {
     const err = new Error('Link not found.');
     err.httpStatus = 404;
     err.code = 'not-found';
@@ -121,6 +126,12 @@ async function submitCustomerOrder({ db, token, body, ip, now }) {
 
   // Resolve the link (state checked again inside the transaction).
   const share = require('./share');
+  if (!TOKEN_RE.test(tokenStr)) {
+    const err = new Error('Link not found.');
+    err.httpStatus = 404;
+    err.code = 'not-found';
+    throw err;
+  }
   const link = await share.findLinkByToken(db, tokenStr);
   if (!link) {
     const err = new Error('Link not found.');
@@ -153,7 +164,7 @@ async function submitCustomerOrder({ db, token, body, ip, now }) {
   // Deterministic id: the same idempotency key + link = the same doc.
   const orderId = tokens.inboundDocId(link.linkId, idem.value);
   const inboundRef = db.doc(`vendors/${link.uid}/inboundOrders/${orderId}`);
-  const linkRef = db.doc(`vendors/${link.uid}/shareLinks/${link.linkId}`);
+  const linkRef = db.doc(`vendors/${link.uid}/shareLink/${link.linkId}`);
 
   const existing = await inboundRef.get();
   if (existing.exists) {

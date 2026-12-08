@@ -6,9 +6,11 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app_theme.dart';
 import '../../data/local_db.dart';
 import '../../models.dart';
+import '../../state/auth_provider.dart';
 import '../../state/catalog_provider.dart';
 import '../../state/orders_provider.dart';
 import '../../state/settings_provider.dart';
+import '../../utils/app_share.dart';
 import '../../widgets/common.dart';
 
 /// Full order view for packing: customer details (with their note /
@@ -111,6 +113,32 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     await context.read<OrdersProvider>().markPacked(widget.orderId);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order marked done')));
+  }
+
+  /// WhatsApp share of THIS order (one of the only TWO share buttons in
+  /// the app - this one and the Godown catalog share). Opens WhatsApp
+  /// with the full order summary pre-filled: vendor business name,
+  /// customer, shop, city, mobile, every item with qty and the total.
+  /// NO clipboard - WhatsApp (or the system share sheet) receives the
+  /// text directly.
+  Future<void> _shareOrder() async {
+    final o = _current();
+    final items = _items;
+    if (o == null || items == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final uid = context.read<AuthProvider>().uid;
+      final name = await fetchBusinessName(uid: uid);
+      await shareViaWhatsApp(buildOrderShareText(
+        businessName: name,
+        order: o,
+        items: items,
+      ));
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not share this order')),
+      );
+    }
   }
 
   /// Changes one line item's quantity (big +/- dialog, then a sync-safe
@@ -221,6 +249,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       appBar: AppBar(
         title: Text('Order ${o.id}', style: const TextStyle(fontSize: 19)),
         actions: [
+          IconButton(
+            tooltip: 'Share order on WhatsApp',
+            icon: const Icon(Icons.share_outlined),
+            onPressed: () => _shareOrder(),
+          ),
           StatusChip(status: o.status),
           const SizedBox(width: 6),
         ],

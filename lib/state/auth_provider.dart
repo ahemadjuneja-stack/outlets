@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
@@ -44,6 +46,27 @@ class AuthProvider extends ChangeNotifier {
     DeviceSession.onRemoteSignOut = () {
       signOut();
     };
+  }
+
+  /// Resolved when Firebase.initializeApp() has finished (success OR
+  /// failure - see [markFirebaseReady]). restore() waits for it so the
+  /// auth state is read AFTER Firebase exists, but the UI never blocks
+  /// on it: the app opens on local data and the session restores in the
+  /// background (v2 offline-first startup). Only main.dart calls
+  /// [beginFirebaseInit] - tests never do, so restore() does not wait.
+  static Completer<void>? _firebaseReady;
+
+  static void beginFirebaseInit() {
+    _firebaseReady ??= Completer<void>();
+  }
+
+  static void resetFirebaseReadyForTest() {
+    _firebaseReady = null;
+  }
+
+  /// Called by main.dart the moment Firebase init finished (ok or not).
+  static void markFirebaseReady() {
+    (_firebaseReady ??= Completer<void>()).complete();
   }
 
   /// Set by main() when Firebase.initializeApp() fails (bad google-services.json).
@@ -104,6 +127,18 @@ class AuthProvider extends ChangeNotifier {
       _user != null && !_offlineSession && _needsProfileSetup;
 
   Future<void> restore() async {
+    // v2 startup: NO splash screen - the UI is already showing local
+    // data. Firebase may still be initializing concurrently (the old
+    // code raced restore() against init and could miss the persisted
+    // Firebase user entirely). Wait for it - bounded, so a broken
+    // config still falls through to the offline-session path. (Only
+    // production main() calls beginFirebaseInit; tests skip the wait.)
+    final ready = _firebaseReady;
+    if (ready != null) {
+      try {
+        await ready.future.timeout(const Duration(seconds: 6));
+      } catch (_) {}
+    }
     try {
       _user = _auth?.currentUser;
     } catch (_) {}

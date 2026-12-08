@@ -6,20 +6,14 @@
 // per-variant -/+ cart steppers. The order total is re-computed by the
 // SERVER on submit; the value shown here is only a live preview.
 //
-// Config comes from firebase-config.js (window.OUTLET_WEB_CONFIG).
+// The API endpoints are SAME-ORIGIN Hosting rewrites (/api/getCatalog
+// and /api/submitOrder -> the Cloud Functions, see firebase.json).
+// No project-specific URL config, no CORS, and a custom domain keeps
+// working unchanged.
 
 (function () {
-  const CFG = window.OUTLET_WEB_CONFIG || {};
-  const GET_CATALOG_URL = CFG.getCatalogUrl;
-  const SUBMIT_ORDER_URL = CFG.submitOrderUrl;
-
-  if (!GET_CATALOG_URL || !SUBMIT_ORDER_URL) {
-    document.body.innerHTML =
-      '<div style="padding:40px;font-family:sans-serif;color:#F2F6FF;background:#070D19;min-height:100vh">' +
-      '<b>Setup needed:</b> fill customer-web/firebase-config.js with your deployed ' +
-      'function URLs before deploying Hosting.</div>';
-    return;
-  }
+  const GET_CATALOG_URL = '/api/getCatalog';
+  const SUBMIT_ORDER_URL = '/api/submitOrder';
 
   // ------------------------- state -------------------------
 
@@ -563,7 +557,7 @@
   $('error-retry').onclick = loadCatalog;
   $('f-note').maxLength = 500;
 
-  token = (location.pathname.match(/\/c\/([A-Za-z0-9_-]+)/) || [])[1] ||
+  token = (location.pathname.match(/\/c\/([A-Za-z0-9-]+)/) || [])[1] ||
     (new URLSearchParams(location.search).get('token') || '');
   if (!token) {
     linkExpired();

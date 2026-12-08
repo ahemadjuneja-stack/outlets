@@ -86,9 +86,10 @@ class PrivacyPolicyScreen extends StatelessWidget {
               'Your data stays in your cloud space for as long as your account '
               'exists. Orders are kept for 30 days in the app history and are '
               'then cleaned up on the device; synced copies remain in the cloud '
-              'until the account is deleted. Shared catalog links expire after '
-              '24 hours; orders placed through them stay with your order '
-              'history.',
+              'until the account is deleted. Shared catalog links do not '
+              'expire; the photos published for a link are deleted from '
+              'storage when you revoke or replace the link, and orders placed '
+              'through links stay with your order history.',
             ),
             const _Section('6a. Customer orders via shared catalog links'),
             const _Body(
@@ -96,9 +97,9 @@ class PrivacyPolicyScreen extends StatelessWidget {
               'an account. They enter only their name, shop name, city, mobile '
               'number and an optional note, and this information is sent to '
               'you (the vendor) with their order. Customers do not need to '
-              'sign in and cannot see any other vendor data. The link '
-              'expires automatically after 24 hours (or sooner if you revoke '
-              'it), and the order is kept as part of your order history. ',
+              'sign in and cannot see any other vendor data. The link never '
+              'expires - it works until you revoke it or replace it with a '
+              'new one - and the order is kept as part of your order history. ',
             ),
             const _Section('7. Deleting your account and data'),
             const _Body(
