@@ -4,20 +4,20 @@ import 'package:provider/provider.dart';
 
 import '../../app_theme.dart';
 import '../../data/local_db.dart';
-import '../../data/sync_service.dart';
 import '../../models.dart';
 import '../../state/catalog_provider.dart';
 import '../../state/inbound_provider.dart';
-import '../../state/orders_provider.dart';
 import '../../widgets/common.dart';
+import 'inbound_order_detail_screen.dart';
 
 /// Incoming orders - placed by customers through the SHARE CATALOG
 /// LINK (web, no login). Same slim-strip look as Customer Orders:
 /// "CITY - SHOP NAME" on one line, date + time below, status chip, and
 /// a small strip of the ordered products' photos (resolved from the
 /// vendor's own local catalog by productId) so every order can be
-/// identified at a glance. Tap for the full order view with per-item
-/// photo thumbnails + Accept / Reject:
+/// identified at a glance. Tap opens the SAME full order detail screen
+/// a normal phone order uses (big photos, every variant with its Qty,
+/// swipeable photo viewer) with Accept / Reject:
 ///   - Accept imports it as a normal order (packable in the Orders
 ///     segment of the Orders tab, synced to every device - imported
 ///     exactly once).
@@ -50,10 +50,18 @@ class _IncomingOrdersScreenState extends State<IncomingOrdersScreen> {
               _chip('New', true, inbound.newCount),
               const SizedBox(width: 10),
               _chip('All', false, inbound.orders.length),
-              const Spacer(),
-              const Text(
-                'from your catalog link',
-                style: TextStyle(fontSize: 12, color: AppColors.textDim),
+              const SizedBox(width: 10),
+              // Flexible: with a large accessibility text scale this
+              // label must ellipsis instead of pushing the chips out
+              // of the screen (a horizontal overflow).
+              const Expanded(
+                child: Text(
+                  'from your catalog link',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(fontSize: 12, color: AppColors.textDim),
+                ),
               ),
             ],
           ),
@@ -193,327 +201,13 @@ class _IncomingOrdersScreenState extends State<IncomingOrdersScreen> {
   }
 
   void _showDetails(InboundOrder o) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    // Full order detail screen (like a normal phone order) - NOT the old
+    // small bottom sheet: the vendor packs from the same comfortable
+    // layout, with big photos, per-variant rows and the photo viewer.
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => InboundOrderDetailScreen(order: o),
       ),
-      builder: (sheetCtx) => _InboundDetailsSheet(order: o),
-    );
-  }
-}
-
-/// Full incoming-order view with Accept / Reject actions.
-class _InboundDetailsSheet extends StatefulWidget {
-  final InboundOrder order;
-  const _InboundDetailsSheet({required this.order});
-
-  @override
-  State<_InboundDetailsSheet> createState() => _InboundDetailsSheetState();
-}
-
-class _InboundDetailsSheetState extends State<_InboundDetailsSheet> {
-  bool _busy = false;
-
-  /// Resolved product photos (by productId) for THIS order's line
-  /// items: the live catalog photo first, then the Recently Deleted
-  /// snapshot, then the product's own base64. Every line item shows its
-  /// product image while packing - with a clean placeholder when the
-  /// product truly has no photo.
-  final Map<String, _ItemPhoto> _photos = {};
-
-  @override
-  void initState() {
-    super.initState();
-    _resolvePhotos();
-  }
-
-  Future<void> _resolvePhotos() async {
-    final items = widget.order.items;
-    final catalog = context.read<CatalogProvider>();
-    Map<String, Map<String, dynamic>> tombs = {};
-    try {
-      tombs = await LocalDb.I.productTombstoneSnapshots();
-    } catch (_) {}
-    for (final it in items) {
-      if (it.productId.isEmpty || _photos.containsKey(it.productId)) continue;
-      final live = catalog.productById(it.productId);
-      final snap = tombs[it.productId];
-      final path = live?.photoPath ?? (snap?['photo_path'] as String?);
-      String? b64;
-      if (path == null || path.isEmpty) {
-        b64 = live?.photoBase64 ?? (snap?['photo_base64'] as String?);
-        if (b64 == null || b64.isEmpty) {
-          try {
-            b64 = await LocalDb.I.photoBase64For('products', it.productId);
-          } catch (_) {}
-        }
-      }
-      _photos[it.productId] = _ItemPhoto(path: path, base64: b64);
-    }
-    if (mounted) setState(() {});
-  }
-
-  void _toast(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
-  Future<void> _accept() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    final o = widget.order;
-    try {
-      final localId =
-          await context.read<InboundProvider>().accept(o);
-      // The imported order is a normal local order: refresh the Orders
-      // tab and let the sync engine push it to every device.
-      await context.read<OrdersProvider>().reload();
-      SyncService.I.schedule();
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      _toast('Imported to Orders as $localId');
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      _toast('Imported, but the status update needs internet. It will retry.');
-    }
-  }
-
-  Future<void> _reject() async {
-    if (_busy) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Reject this order?'),
-        content: const Text(
-          'The order stays in the list as rejected.\n'
-          'It will NOT be imported into your Orders.',
-          style: TextStyle(height: 1.5),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogCtx, false),
-            child: const Text('No'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.danger,
-              foregroundColor: Colors.black,
-            ),
-            onPressed: () => Navigator.pop(dialogCtx, true),
-            child: const Text('Reject'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      await context.read<InboundProvider>().reject(widget.order);
-      if (!mounted) return;
-      Navigator.of(context).pop();
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      _toast('Could not reject. Check your connection and retry.');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final o = widget.order;
-    final dt = DateTime.fromMillisecondsSinceEpoch(o.createdAt);
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        o.shopName.isNotEmpty ? o.shopName : o.customerName,
-                        style: const TextStyle(
-                            fontSize: 19, fontWeight: FontWeight.w800),
-                      ),
-                      if (o.city.isNotEmpty)
-                        Text(
-                          '${o.city}  \u2022  ${DateFormat('dd MMM, hh:mm a').format(dt)}',
-                          style: const TextStyle(
-                              fontSize: 13, color: AppColors.textDim),
-                        ),
-                    ],
-                  ),
-                ),
-                Text(
-                  o.orderNumber,
-                  style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.accent),
-                ),
-              ],
-            ),
-            const Divider(height: 26),
-            _kv('Customer', o.customerName),
-            if (o.mobile.isNotEmpty) _kv('Mobile', o.mobile),
-            if (o.city.isNotEmpty) _kv('City', o.city),
-            if (o.address.isNotEmpty) _kv('Address', o.address),
-            if (o.note.isNotEmpty) _kv('Note', o.note),
-            _kv('Items', '${o.itemsCount}'),
-            _kv('Total', money(o.total)),
-            const SizedBox(height: 6),
-            for (final it in o.items)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Row(
-                  children: [
-                    _ItemThumb(photo: _photos[it.productId]),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(it.name,
-                              style: const TextStyle(
-                                  fontSize: 15.5, fontWeight: FontWeight.w700)),
-                          if (it.size.isNotEmpty || it.variant.isNotEmpty)
-                            Text(
-                              [it.size, it.variant]
-                                  .where((s) => s.isNotEmpty)
-                                  .join('  \u2022  '),
-                              style: const TextStyle(
-                                  fontSize: 13, color: AppColors.textDim),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      '${money(it.rate)}  x  ${it.qty}',
-                      style: const TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.accent),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 18),
-            if (o.isNew) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: _busy ? null : _reject,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.danger,
-                        side: const BorderSide(
-                            color: AppColors.danger, width: 1.4),
-                      ),
-                      child: const Text('Reject'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _busy ? null : _accept,
-                      child: _busy
-                          ? const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(
-                                  color: AppColors.onAccent, strokeWidth: 3),
-                            )
-                          : const Text('Accept'),
-                    ),
-                  ),
-                ],
-              ),
-            ] else
-              Center(
-                child: Text(
-                  o.status == 'accepted'
-                      ? 'Accepted - see it in the Orders tab.'
-                      : 'Rejected.',
-                  style: const TextStyle(
-                      fontSize: 14.5, color: AppColors.textDim),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _kv(String k, String v) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 82,
-            child: Text(k,
-                style: const TextStyle(
-                    fontSize: 13.5, color: AppColors.textDim)),
-          ),
-          Expanded(
-            child: Text(v,
-                style: const TextStyle(
-                    fontSize: 14.5, fontWeight: FontWeight.w700)),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// One resolved product photo for an inbound line item: a private
-/// storage file path (preferred) or a base64 transport copy.
-class _ItemPhoto {
-  final String? path;
-  final String? base64;
-  const _ItemPhoto({this.path, this.base64});
-}
-
-/// A single line-item thumbnail inside the inbound details sheet.
-/// Renders the resolved product photo, or the SAME clean placeholder
-/// the catalog uses when the product has no photo (deleted, or the
-/// vendor never added one) - never a black box.
-class _ItemThumb extends StatelessWidget {
-  final _ItemPhoto? photo;
-  const _ItemThumb({this.photo});
-
-  @override
-  Widget build(BuildContext context) {
-    final p = photo;
-    return Container(
-      width: 52,
-      height: 52,
-      decoration: BoxDecoration(
-        color: AppColors.photoBg,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppColors.border, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: (p != null &&
-              ((p.path != null && p.path!.isNotEmpty) ||
-                  (p.base64 != null && p.base64!.isNotEmpty)))
-          ? SyncedImage(
-              photoPath: p.path,
-              photoBase64: p.base64,
-              width: 52,
-              height: 52,
-              cacheWidth: 104,
-            )
-          : const Icon(Icons.image_outlined,
-              size: 24, color: AppColors.textDim),
     );
   }
 }

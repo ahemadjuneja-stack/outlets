@@ -90,6 +90,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed && _wasBackground) {
       _wasBackground = false;
       _otaCheck();
+      // Nudge the sync engine on resume: while the app was backgrounded
+      // the 2-minute loop kept firing on a (possibly dead) network, so
+      // coming back should re-check immediately. run() is re-entrancy
+      // safe (it returns early while another run is in flight).
+      CrashReporter.guard('sync-resume', () async => SyncService.I.run());
       // Coming back to the app: refresh this phone's session heartbeat
       // so the slot is marked ACTIVE again right away.
       DeviceSession.I.beatNow();

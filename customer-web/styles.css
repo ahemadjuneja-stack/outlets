@@ -48,11 +48,28 @@ html, body {
 .logo {
   width: 56px; height: 56px; border-radius: 16px; flex: 0 0 auto;
   background: linear-gradient(135deg, #1c3a66, #9CC2F5);
-  color: #0B1526; font-size: 26px; font-weight: 800;
   display: flex; align-items: center; justify-content: center;
 }
 #vendor-name { margin: 0; font-size: 22px; font-weight: 800; line-height: 1.2; }
 #vendor-city { margin: 2px 0 0; font-size: 13.5px; }
+
+/* Top cart button (the app's AppBar cart): circular button with a
+   live count badge, right-aligned in the header. */
+#header-cart {
+  margin-left: auto; position: relative; flex: 0 0 auto;
+  width: 46px; height: 46px; border-radius: 14px; cursor: pointer;
+  background: var(--surface); color: var(--accent);
+  border: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: center;
+}
+#header-cart:active { border-color: var(--accent); }
+#header-cart-count {
+  position: absolute; top: -6px; right: -6px;
+  min-width: 20px; height: 20px; border-radius: 10px;
+  background: var(--accent); color: var(--on-accent);
+  font-size: 12px; font-weight: 800; line-height: 20px;
+  padding: 0 5px; text-align: center;
+}
 
 /* ---------- breadcrumb ---------- */
 .crumb {
@@ -114,25 +131,72 @@ html, body {
 /* ---------- subcategories ---------- */
 .sub-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
 
-/* ---------- products ---------- */
-/* Portrait 2-column grid like the app catalog; each card mirrors the
-   app's product detail: photo tile, name + price, variant -/+ rows. */
-.prod-grid {
-  display: grid; grid-template-columns: repeat(2, 1fr);
-  gap: 12px; align-items: start;
+/* ---------- products: Pinterest-style photo gallery ---------- */
+/* Same as the app's catalog level 3: natural-ratio photo tiles in a
+   masonry layout (CSS columns). Tapping a photo opens the product
+   viewer. */
+.gallery {
+  column-count: 2;
+  column-gap: 12px;
 }
-.prod-card {
+.gallery-tile {
+  position: relative;
+  display: inline-block; width: 100%;
+  margin: 0 0 12px; border-radius: 16px;
+  border: 1px solid var(--border); background: var(--surface);
+  overflow: hidden; cursor: pointer;
+  break-inside: avoid;
+}
+.gallery-tile.sold-out .photo { opacity: 0.45; }
+.gallery-tile .sold-out-flag {
+  position: absolute; top: 8px; left: 8px;
+  background: var(--danger); color: #000;
+  font-size: 11px; font-weight: 800; letter-spacing: 0.5px;
+  border-radius: 8px; padding: 3px 8px; z-index: 2;
+}
+.gallery-photo { border: none; border-radius: 0; }
+.gallery-photo img { height: auto; object-fit: cover; }
+
+/* ---------- product viewer (app-style detail) ---------- */
+#product-viewer {
+  position: fixed; inset: 0; z-index: 45; background: var(--bg);
+  display: flex; flex-direction: column;
+}
+.pv-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 12px 14px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.pv-back { margin-left: 0; font-size: 24px; }
+#pv-count { font-size: 14px; font-weight: 700; margin-left: auto; }
+.pv-pages {
+  flex: 1; display: flex; overflow-x: auto; overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+}
+.pv-pages::-webkit-scrollbar { display: none; }
+.pv-page {
+  flex: 0 0 100%; width: 100%; scroll-snap-align: center;
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 14px 16px calc(24px + env(safe-area-inset-bottom));
+}
+.pv-photo-wrap { position: relative; max-width: 560px; margin: 0 auto; }
+.pv-photo {
+  border-radius: 16px; aspect-ratio: auto;
+  max-height: 52vh; align-items: flex-start;
+}
+.pv-photo img {
+  width: 100%; height: auto; max-height: 52vh;
+  object-fit: contain; border-radius: 16px;
+}
+.pv-photo.no-photo { aspect-ratio: 1 / 1; }
+.pv-body {
+  max-width: 560px; margin: 14px auto 0;
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: 16px; overflow: hidden;
+  border-radius: 16px; padding: 14px 16px 16px;
 }
-.prod-photo-wrap { position: relative; }
-.prod-photo {
-  aspect-ratio: 1 / 1; border-radius: 0; border: none;
-}
-.prod-body { padding: 10px 12px 12px; }
-.prod-title { display: flex; flex-direction: column; gap: 2px; margin-bottom: 2px; }
 .prod-title h3 {
-  margin: 0; font-size: 14.5px; font-weight: 700; line-height: 1.3;
+  margin: 0; font-size: 16.5px; font-weight: 700; line-height: 1.3;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -288,7 +352,7 @@ html, body {
 @media (min-width: 600px) {
   .cat-grid { grid-template-columns: repeat(3, 1fr); }
   .sub-grid { grid-template-columns: repeat(4, 1fr); }
-  .prod-grid { grid-template-columns: repeat(3, 1fr); }
-  .prod-title h3 { font-size: 15.5px; }
+  .gallery { column-count: 3; }
+  .prod-title h3 { font-size: 17px; }
   .step-btn { width: 38px; height: 38px; font-size: 20px; }
 }

@@ -7,6 +7,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/account_deletion.dart';
+import '../data/crash_reporter.dart';
 import '../data/device_session.dart';
 import '../data/local_db.dart';
 import '../data/pin_service.dart';
@@ -183,25 +184,63 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Silent Google re-login for the fresh/cleared state. Best-effort and
-  /// bounded: on ANY failure (no Google account on the phone, picker
-  /// dismissed, offline, Play Services missing) the normal login screen
-  /// shows - never an error, never a hang. While the attempt runs the
-  /// root gate simply keeps showing the first-launch placeholder.
+  /// Silent Google re-login for the fresh/cleared state (app data wiped
+  /// by an uninstall-reinstall update, or a cleared-data reset).
+  ///
+  /// IMPORTANT: this must NEVER use the INTERACTIVE `authenticate()` -
+  /// that pops a full account picker at app launch, and any dismissal
+  /// lands the vendor on the login screen (the reported "signed out
+  /// after update" state). It uses `attemptLightweightAuthentication()`,
+  /// which restores a previously authorized account with NO UI on
+  /// returning devices, and retries once on a transient failure (the
+  /// phone is often still connecting to the network right after an
+  /// update install). Every failure is REPORTED (feature:
+  /// 'auth-restore') instead of silently swallowed, and the flow falls
+  /// back to the normal login screen - never an error, never a hang.
   Future<void> _trySilentGoogleRestore() async {
-    try {
-      await _googleSignInFlow().timeout(const Duration(seconds: 12));
-    } catch (_) {
-      // Fall through to the login screen.
+    Object? lastError;
+    StackTrace? lastStack;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final err = await _googleSignInFlow(silent: true);
+        if (err == null) return; // session restored
+        if (err == _noSilentAccount) return; // nothing to restore - normal
+        // Remaining error strings are build-config issues (missing
+        // SHA-1 etc.): a retry cannot help, fall to the login screen.
+        return;
+      } catch (e, s) {
+        lastError = e;
+        lastStack = s;
+      }
+      if (attempt == 0) {
+        // One bounded retry: a just-updated phone may not have its
+        // network fully up yet when the app auto-restarts.
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+    }
+    if (lastError != null) {
+      // Transient failures are REPORTED, not silently swallowed.
+      await CrashReporter.record(lastError, lastStack,
+          feature: 'auth-restore');
     }
   }
+
+  /// Sentinel returned by the silent flow when no previously authorized
+  /// account exists on this device - a normal, non-error outcome.
+  static const String _noSilentAccount = 'no-silent-account';
 
   /// The Google sign-in flow WITHOUT any busy-state handling (the
   /// interactive login screen wraps it with busy; the silent restore
   /// runs it bare). Returns null on success, a clean message on a
   /// handled failure, and rethrows platform exceptions it does not
   /// recognize.
-  Future<String?> _googleSignInFlow() async {
+  ///
+  /// [silent] = true is the STARTUP restore: it only accepts an account
+  /// that is restored WITHOUT any UI (no picker, no One-Tap prompt) -
+  /// exactly what `attemptLightweightAuthentication()` gives on
+  /// returning devices. Anything else (an account that needs choosing)
+  /// is left to the interactive login screen.
+  Future<String?> _googleSignInFlow({bool silent = false}) async {
     final auth = _auth;
     if (auth == null) return _configError();
     final gsi = GoogleSignIn.instance;
@@ -209,14 +248,27 @@ class AuthProvider extends ChangeNotifier {
       await gsi.initialize();
       _gsiInitialized = true;
     }
-    final GoogleSignInAccount account;
-    try {
-      // v7 API: authenticate() throws instead of returning null.
-      account = await gsi.authenticate();
-    } on GoogleSignInException catch (e) {
-      final code = e.code.name.toLowerCase();
-      if (code.contains('cancel')) return null; // user closed the picker
-      rethrow;
+    final GoogleSignInAccount? account;
+    if (silent) {
+      // Restore-only: `attemptLightweightAuthentication` returns null
+      // when this device has no silent (previously authorized) account
+      // - NOT an error, the login screen takes over. It never pops the
+      // full interactive picker the way authenticate() does.
+      // (May be a null Future on some platforms - handle both.)
+      account = await gsi.attemptLightweightAuthentication()
+          ?.timeout(const Duration(seconds: 12));
+      if (account == null) return _noSilentAccount;
+    } else {
+      final GoogleSignInAccount interactive;
+      try {
+        // v7 API: authenticate() throws instead of returning null.
+        interactive = await gsi.authenticate();
+      } on GoogleSignInException catch (e) {
+        final code = e.code.name.toLowerCase();
+        if (code.contains('cancel')) return null; // user closed the picker
+        rethrow;
+      }
+      account = interactive;
     }
     // v7 API: authentication is a synchronous property.
     final idToken = account.authentication.idToken;

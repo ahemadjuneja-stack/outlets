@@ -60,6 +60,17 @@ class _PinGateState extends State<PinGate> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       PinService.I.lock();
     }
+    // The PIN field must ALWAYS come back fresh: the device's password
+    // manager may silently fill an obscured numeric field (that is how
+    // "4 dots pre-filled on reopen - anyone can tap Unlock" happened).
+    // Clear it whenever the app is left OR comes back, and again when
+    // the vendor returns to a locked tab.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.resumed) {
+      _pin.clear();
+      _confirm.clear();
+    }
   }
 
   /// Updates the countdown text every second while the lockout runs and
@@ -192,6 +203,15 @@ class _PinGateState extends State<PinGate> with WidgetsBindingObserver {
       textAlign: TextAlign.center,
       maxLength: 4,
       style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w900, letterSpacing: 12),
+      // A PIN gate must never let the password manager save or fill
+      // the PIN: `oneTimeCode` tells Android/iOS this is an OTP-style
+      // field, which autofill services neither save nor fill with
+      // saved passwords (the default obscured field heuristics made
+      // password managers save the PIN and silently refill it on every
+      // app reopen - 4 dots, anyone could tap Unlock).
+      autofillHints: const [AutofillHints.oneTimeCode],
+      autocorrect: false,
+      enableSuggestions: false,
       inputFormatters: [
         FilteringTextInputFormatter.digitsOnly,
         LengthLimitingTextInputFormatter(4),
@@ -257,6 +277,10 @@ class _PinGateState extends State<PinGate> with WidgetsBindingObserver {
                   keyboardType: TextInputType.number,
                   textAlign: TextAlign.center,
                   maxLength: 4,
+                  // Same as the unlock field: never save / autofill PINs.
+                  autofillHints: const [AutofillHints.oneTimeCode],
+                  autocorrect: false,
+                  enableSuggestions: false,
                   style: const TextStyle(
                       fontSize: 30, fontWeight: FontWeight.w900, letterSpacing: 12),
                   inputFormatters: [
@@ -453,6 +477,9 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
                 obscureText: true,
                 keyboardType: TextInputType.number,
                 maxLength: 4,
+                autofillHints: const [AutofillHints.oneTimeCode],
+                autocorrect: false,
+                enableSuggestions: false,
                 inputFormatters: [
                   FilteringTextInputFormatter.digitsOnly,
                   LengthLimitingTextInputFormatter(4),
@@ -467,6 +494,9 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
               obscureText: true,
               keyboardType: TextInputType.number,
               maxLength: 4,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              autocorrect: false,
+              enableSuggestions: false,
               inputFormatters: [
                 FilteringTextInputFormatter.digitsOnly,
                 LengthLimitingTextInputFormatter(4),
@@ -480,6 +510,9 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
               obscureText: true,
               keyboardType: TextInputType.number,
               maxLength: 4,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              autocorrect: false,
+              enableSuggestions: false,
               inputFormatters: [
                 FilteringTextInputFormatter.digitsOnly,
                 LengthLimitingTextInputFormatter(4),

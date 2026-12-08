@@ -153,10 +153,13 @@
   }
 
   function render() {
-    const name = (catalog.business && catalog.business.name) || '';
-    $('vendor-name').textContent = name || 'Outlet';
-    $('vendor-city').textContent = (catalog.business && catalog.business.city) || '';
-    $('vendor-logo').textContent = (name || 'O').trim().charAt(0).toUpperCase();
+    // STRICT OUTLET branding: the header NEVER shows the vendor's shop
+    // name or its initial ("Beauty Store" / "B") - only the OUTLET mark
+    // (in index.html) and the OUTLET wordmark here. The vendor's city
+    // stays as a small subtitle (delivery context, not a brand).
+    $('vendor-name').textContent = 'OUTLET';
+    $('vendor-city').textContent =
+      (catalog.business && catalog.business.city) || '';
     renderLevel();
     updateCartBar();
   }
@@ -217,17 +220,32 @@
       return;
     }
 
-    // level 2: products of the active subcategory. Portrait-friendly
-    // 2-column grid (same as the app): square photo tile, name + price,
-    // then the vendor's own variant rows with -/+ steppers.
+    // level 2: products of the active subcategory - a Pinterest-style
+    // PHOTO-ONLY gallery exactly like the app's catalog level 3: every
+    // tile is the product's photo at its NATURAL aspect ratio (no
+    // labels, no steppers on the tiles). Tapping a photo opens the
+    // app-style product viewer: full-screen swipeable pages with the
+    // variant -/+ rows (see openProductViewer).
     setCrumb(activeCategory.name);
     const prods = catalog.products.filter(
       (p) => p.subcategoryId === activeSubcategory.id,
     );
     if (prods.length) {
       const grid = document.createElement('div');
-      grid.className = 'prod-grid';
-      for (const p of prods) grid.appendChild(productCard(p));
+      grid.className = 'gallery';
+      prods.forEach((p, idx) => {
+        const tile = document.createElement('div');
+        tile.className = 'gallery-tile' + (p.stockOut ? ' sold-out' : '');
+        if (p.stockOut) {
+          const flag = document.createElement('div');
+          flag.className = 'sold-out-flag';
+          flag.textContent = 'OUT OF STOCK';
+          tile.appendChild(flag);
+        }
+        tile.appendChild(photoEl(p.photoUrl, 'gallery-photo'));
+        tile.onclick = () => openProductViewer(prods, idx);
+        grid.appendChild(tile);
+      });
       content.appendChild(grid);
     }
     if (!prods.length) {
@@ -238,25 +256,59 @@
     }
   }
 
-  function productCard(p) {
-    const card = document.createElement('div');
-    card.className = 'prod-card';
+  // --------------------- product viewer (app-style) ---------------------
+  // Mirrors the app's ProductDetailScreen: full-screen swipeable pages,
+  // one product per page - big photo, name + price, then the vendor's
+  // variant rows with -/+ steppers. Swiping (or the scroll-snap strip)
+  // moves to the next/previous product of the same subcategory.
+
+  let viewerProds = [];
+  let viewerIdx = 0;
+
+  function openProductViewer(prods, idx) {
+    viewerProds = prods;
+    viewerIdx = idx;
+    const pages = $('pv-pages');
+    pages.innerHTML = '';
+    prods.forEach((p, i) => pages.appendChild(pvPage(p, i)));
+    // Jump straight to the tapped product (no smooth scroll delay).
+    pages.scrollLeft = idx * pages.clientWidth;
+    updateViewerHead();
+    $('product-viewer').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeProductViewer() {
+    $('product-viewer').classList.add('hidden');
+    document.body.style.overflow = '';
+    // The cart lines may have changed while the viewer was open.
+    renderCartPanel();
+  }
+
+  function updateViewerHead() {
+    $('pv-count').textContent =
+      (viewerIdx + 1) + ' / ' + viewerProds.length;
+  }
+
+  // One full-screen page of the viewer: photo + variant steppers.
+  function pvPage(p, i) {
+    const page = document.createElement('div');
+    page.className = 'pv-page';
+    page.dataset.index = String(i);
 
     const photoWrap = document.createElement('div');
-    photoWrap.className = 'prod-photo-wrap' + (p.stockOut ? ' sold-out-badge' : '');
-    const ph = photoEl(p.photoUrl, 'prod-photo');
-    photoWrap.appendChild(ph);
+    photoWrap.className = 'pv-photo-wrap' + (p.stockOut ? ' sold-out-badge' : '');
+    photoWrap.appendChild(photoEl(p.photoUrl, 'pv-photo'));
     if (p.stockOut) {
       const flag = document.createElement('div');
       flag.className = 'sold-out-flag';
       flag.textContent = 'OUT OF STOCK';
       photoWrap.appendChild(flag);
     }
-    card.appendChild(photoWrap);
+    page.appendChild(photoWrap);
 
     const body = document.createElement('div');
-    body.className = 'prod-body';
-
+    body.className = 'pv-body';
     const title = document.createElement('div');
     title.className = 'prod-title' + (p.stockOut ? ' sold-out' : '');
     const h3 = document.createElement('h3');
@@ -270,9 +322,6 @@
     }
     body.appendChild(title);
 
-    // Variant rows: same as the app - the vendor's own labels, each
-    // with direct -/+ controls. First "+" adds the vendor's default
-    // quantity (variantQty) when set, else 1.
     const labels = (p.variants && p.variants.length)
       ? p.variants
       : ((p.sizes && p.sizes.length) ? p.sizes : ['']);
@@ -280,8 +329,24 @@
       const out = p.stockOut || (p.stockOutVariants || []).includes(label);
       body.appendChild(variantRow(p, label, out));
     }
-    card.appendChild(body);
-    return card;
+    page.appendChild(body);
+    return page;
+  }
+
+  // Debounced scroll handler: the scroll-snap strip reports which
+  // product page is in view.
+  let pvScrollTimer = null;
+  function onViewerScroll() {
+    if (pvScrollTimer) clearTimeout(pvScrollTimer);
+    pvScrollTimer = setTimeout(() => {
+      const pages = $('pv-pages');
+      const w = pages.clientWidth || 1;
+      const i = Math.round(pages.scrollLeft / w);
+      if (i !== viewerIdx && i >= 0 && i < viewerProds.length) {
+        viewerIdx = i;
+        updateViewerHead();
+      }
+    }, 60);
   }
 
   function variantRow(p, label, out) {
@@ -367,6 +432,11 @@
 
   function updateCartBar() {
     const count = [...cart.values()].reduce((a, l) => a + l.qty, 0);
+    // Header cart button (same job as the app's AppBar cart): the
+    // count badge appears as soon as the cart holds anything.
+    const hCount = $('header-cart-count');
+    hCount.textContent = count;
+    hCount.classList.toggle('hidden', count === 0);
     const bar = $('cart-bar');
     if (count === 0) {
       bar.classList.add('hidden');
@@ -619,10 +689,19 @@
     renderLevel();
   };
   $('cart-bar').onclick = openCart;
+  $('header-cart').onclick = openCart;
   $('cart-close').onclick = closeCart;
   $('cart-overlay').onclick = (e) => {
     if (e.target === $('cart-overlay')) closeCart();
   };
+  $('pv-close').onclick = closeProductViewer;
+  $('pv-pages').addEventListener('scroll', onViewerScroll, { passive: true });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' &&
+        !$('product-viewer').classList.contains('hidden')) {
+      closeProductViewer();
+    }
+  });
   $('checkout-form').addEventListener('submit', onSubmit);
   $('more-toggle').addEventListener('click', toggleMore);
   $('error-retry').onclick = loadCatalog;
