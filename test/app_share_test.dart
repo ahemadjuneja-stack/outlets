@@ -89,20 +89,24 @@ void _orderTextTests(Order Function() order, List<OrderItem> Function() items) {
 }
 
 void _catalogTextTests() {
-  test('is professional: business name + the ONE link + no-login note',
-      () {
+  test('is STRICTLY OUTLET-branded: never the vendor/shop name', () {
+    // The share message must carry OUTLET branding - "Beauty Store" or
+    // any vendor profile name must NOT appear (that is the whole point
+    // of the fixed branding).
     final t = buildCatalogShareText(
-        'Bansri Novelty', 'https://outlets-4616d.web.app/c/outlets-abc123');
-    expect(t, contains('*Bansri Novelty* - Wholesale Catalog'));
+        'https://outlets-4616d.web.app/c/outlets-abc123');
+    expect(t, contains('*OUTLET* - Wholesale Catalog'));
     expect(
         t, contains('https://outlets-4616d.web.app/c/outlets-abc123'));
     expect(t, contains('No app or login needed'));
     expect(t, contains('Sent securely via OUTLET.'));
+    expect(t.contains('Beauty Store'), isFalse);
+    expect(t.contains('Bansri'), isFalse);
   });
 
-  test('an empty business name falls back to a neutral greeting', () {
-    final t =
-        buildCatalogShareText('', 'https://x.web.app/c/token');
-    expect(t, contains('*Our store*'));
+  test('every line is OUTLET-branded even with odd URLs', () {
+    final t = buildCatalogShareText('https://x.web.app/c/outlets-tok');
+    expect(t, startsWith('*OUTLET* - Wholesale Catalog'));
+    expect(t, contains('outlets-tok'));
   });
 }

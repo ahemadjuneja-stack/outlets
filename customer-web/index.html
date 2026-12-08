@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="robots" content="noindex">
   <!-- Generic Open Graph defaults. /c/<token> links are served by the
-       catalogPage function, which injects the vendor's real business
-       name + a catalog photo so WhatsApp shows a branded preview. -->
+       catalogPage function, which injects consistent OUTLET-branded OG
+       tags (+ a catalog photo) so WhatsApp shows a branded preview. -->
   <meta property="og:title" content="Catalog - OUTLET">
   <meta property="og:description" content="Browse our full catalog and place your order online. No login needed.">
   <meta property="og:type" content="website">
@@ -90,27 +90,41 @@
           <input type="text" name="website" id="website" tabindex="-1"
                  autocomplete="off" aria-hidden="true" class="hp-field">
 
-          <label for="f-name">Your Name *</label>
-          <input id="f-name" name="name" maxlength="120" autocomplete="name" required>
-          <p class="field-error hidden" data-error="name"></p>
+          <!-- FAST CHECKOUT: ONLY City + Shop name up front. Every
+               other field is optional and collapsed in "More details". -->
+          <label for="f-city">City *</label>
+          <input id="f-city" name="city" maxlength="80" autocomplete="address-level2" required>
+          <p class="field-error hidden" data-error="city"></p>
 
           <label for="f-shop">Shop Name *</label>
           <input id="f-shop" name="shop" maxlength="120" required>
           <p class="field-error hidden" data-error="shop"></p>
 
-          <label for="f-city">City *</label>
-          <input id="f-city" name="city" maxlength="80" autocomplete="address-level2" required>
-          <p class="field-error hidden" data-error="city"></p>
+          <button type="button" id="more-toggle" aria-expanded="false"
+                  aria-controls="more-fields">
+            <span id="more-chevron">&#9662;</span>More details (optional)
+          </button>
 
-          <label for="f-mobile">Mobile Number (10 digits) *</label>
-          <input id="f-mobile" name="mobile" inputmode="numeric" maxlength="10" required>
-          <p class="field-error hidden" data-error="mobile"></p>
+          <div id="more-fields" class="hidden">
+            <label for="f-name">Your Name</label>
+            <input id="f-name" name="name" maxlength="120" autocomplete="name">
+            <p class="field-error hidden" data-error="name"></p>
 
-          <label for="f-note">Note / Instructions</label>
-          <textarea id="f-note" name="note" maxlength="500" rows="2"></textarea>
-          <p class="field-error hidden" data-error="note"></p>
+            <label for="f-mobile">Mobile Number (10 digits)</label>
+            <input id="f-mobile" name="mobile" inputmode="numeric" maxlength="10">
+            <p class="field-error hidden" data-error="mobile"></p>
+
+            <label for="f-address">Delivery Address</label>
+            <input id="f-address" name="address" maxlength="200" autocomplete="street-address">
+            <p class="field-error hidden" data-error="address"></p>
+
+            <label for="f-note">Note / Instructions</label>
+            <textarea id="f-note" name="note" maxlength="500" rows="2"></textarea>
+            <p class="field-error hidden" data-error="note"></p>
+          </div>
 
           <button type="submit" id="place-order" class="btn-primary">
+            <span id="place-order-spinner" class="btn-spin hidden"></span>
             <span id="place-order-label">Place Order</span>
             <span id="place-order-total"></span>
           </button>

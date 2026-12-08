@@ -76,7 +76,7 @@ const orderBody = (over = {}) => ({
   ...over,
 });
 
-describe('single link creation (v2)', () => {
+describe('single link creation (v3 - instant)', () => {
   test('createOrGetLink builds an OUTLETS-branded token - NEVER the shop name', async () => {
     const db = new FakeFirestore();
     const bucket = new FakeBucket('my-bucket');
@@ -103,6 +103,24 @@ describe('single link creation (v2)', () => {
     const idx = db.docs.get(`shareTokens/${tokens.hashToken(link.token)}`);
     expect(idx).toEqual({ uid: 'v1', createdAt: NOW });
     expect(JSON.stringify(idx)).not.toContain(link.token);
+
+    // The salt index exists (the /api/photo Firestore fallback uses it).
+    expect(db.docs.get(`shareSalts/${stored.salt}`)).toEqual({
+      uid: 'v1', createdAt: NOW,
+    });
+  });
+
+  test('creation is INSTANT: zero Storage uploads, zero thumbnail re-encoding', async () => {
+    const db = new FakeFirestore();
+    const bucket = new FakeBucket('my-bucket');
+    // The vendor has photos (the OLD code uploaded + re-encoded every
+    // one of them here - that was the multi-minute share delay).
+    await seedCatalog(db, 'v1');
+    const link = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
+    expect(link.reused).toBe(false);
+    // Nothing was uploaded: photos stream through the /api/photo proxy
+    // fallback instead.
+    expect(bucket.files.size).toBe(0);
   });
 
   test('an ACTIVE link is always REUSED - same token, no new Storage files', async () => {
@@ -121,6 +139,21 @@ describe('single link creation (v2)', () => {
     expect(bucket.files.size).toBe(filesAfterCreate);
   });
 
+  test('reuse stays instant even when a sweep cleared the storage marker', async () => {
+    const db = new FakeFirestore();
+    const bucket = new FakeBucket('my-bucket');
+    await seedCatalog(db, 'v1');
+    const link = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
+    await db.doc('vendors/v1/shareLink/main').update({ storageCleanedAt: NOW });
+
+    // The photo proxy's Firestore fallback covers missing files, so the
+    // reuse path needs NO synchronous republishing anymore.
+    const again = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW + 5 });
+    expect(again.reused).toBe(true);
+    expect(again.token).toBe(link.token);
+    expect(bucket.files.size).toBe(0);
+  });
+
   test('regenerate revokes the old link first, then creates a fresh one', async () => {
     const db = new FakeFirestore();
     const bucket = new FakeBucket('my-bucket');
@@ -133,14 +166,15 @@ describe('single link creation (v2)', () => {
     expect(second.token).not.toBe(first.token);
     expect(second.token).toMatch(/^outlets-[0-9a-f]{32}$/);
 
-    // The OLD token is dead: its index entry is gone, the old link doc
-    // was replaced, the old Storage folder deleted, the new salt differs.
+    // The OLD token is dead: its token index entry is gone, the old
+    // link doc was replaced, the old salt index is gone, the new salt
+    // differs.
     expect(await share.findLinkByToken(db, first.token)).toBeNull();
     expect(db.docs.has(`shareTokens/${tokens.hashToken(first.token)}`)).toBe(false);
-    expect([...bucket.files.keys()].some((k) => k.startsWith(`share/${oldSalt}/`))).toBe(false);
+    expect(db.docs.has(`shareSalts/${oldSalt}`)).toBe(false);
     const newSalt = db.docs.get('vendors/v1/shareLink/main').salt;
     expect(newSalt).not.toBe(oldSalt);
-    expect([...bucket.files.keys()].some((k) => k.startsWith(`share/${newSalt}/`))).toBe(true);
+    expect(db.docs.has(`shareSalts/${newSalt}`)).toBe(true);
   });
 
   test('a REVOKED link is replaced (not reused) on the next create', async () => {
@@ -170,22 +204,6 @@ describe('single link creation (v2)', () => {
     const found = await share.findLinkByToken(db, LEGACY_TOKEN);
     expect(found.uid).toBe('v1');
     expect(share.linkState(found.data, NOW)).toBe('active');
-  });
-
-  test('createOrGetLink republishes thumbnails when a sweep cleared them', async () => {
-    const db = new FakeFirestore();
-    const bucket = new FakeBucket('my-bucket');
-    await seedCatalog(db, 'v1');
-    const link = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW });
-    bucket.files.clear();
-    await db.doc('vendors/v1/shareLink/main').update({ storageCleanedAt: NOW });
-
-    const again = await share.createOrGetLink({ db, bucket, uid: 'v1', now: NOW + 5 });
-    expect(again.reused).toBe(true);
-    expect(again.token).toBe(link.token);
-    // Thumbnails rebuilt under the SAME salt; marker cleared.
-    expect(bucket.files.size).toBeGreaterThan(0);
-    expect(db.docs.get('vendors/v1/shareLink/main').storageCleanedAt).toBeNull();
   });
 });
 
@@ -419,14 +437,22 @@ describe('submitOrder (through the HTTP handler)', () => {
     await seedLink(db, {});
     await seedCatalog(db, 'v1');
 
-    const noName = await call(db, orderBody({ name: '' }));
-    expect(noName.statusCode).toBe(400);
-    expect(noName.body.error.field).toBe('name');
+    const noShop = await call(db, orderBody({ shop: '  ' }));
+    expect(noShop.statusCode).toBe(400);
+    expect(noShop.body.error.field).toBe('shop');
+
+    const noCity = await call(db, orderBody({ city: '' }));
+    expect(noCity.statusCode).toBe(400);
+    expect(noCity.body.error.field).toBe('city');
 
     const badMobile = await call(db, orderBody({ mobile: '12345' }));
     expect(badMobile.statusCode).toBe(400);
     expect(badMobile.body.error.field).toBe('mobile');
     expect(badMobile.body.error.message).toContain('10-digit');
+
+    const tooLongAddress = await call(db, orderBody({ address: 'x'.repeat(201) }));
+    expect(tooLongAddress.statusCode).toBe(400);
+    expect(tooLongAddress.body.error.field).toBe('address');
 
     const emptyCart = await call(db, orderBody({ items: [] }));
     expect(emptyCart.statusCode).toBe(400);
@@ -444,6 +470,44 @@ describe('submitOrder (through the HTTP handler)', () => {
     const noIdem = await call(db, orderBody({ idempotencyKey: '' }));
     expect(noIdem.statusCode).toBe(400);
     expect(noIdem.body.error.field).toBe('idempotencyKey');
+  });
+
+  test('FAST CHECKOUT: an order with ONLY shop + city is accepted (mobile/name optional)', async () => {
+    const db = new FakeFirestore();
+    await seedLink(db, {});
+    await seedCatalog(db, 'v1');
+    // Exactly what the collapsed-default web form sends: no name, no
+    // mobile, no address. The name falls back to the shop name so the
+    // vendor always sees who ordered.
+    const res = await call(db, orderBody({
+      name: '', mobile: '', address: '',
+      idempotencyKey: 'idem-fast',
+    }));
+    expect(res.statusCode).toBe(200);
+    expect(res.body.ok).toBe(true);
+    const doc = db.docs.get(`vendors/v1/inboundOrders/${
+      tokens.inboundDocId('main', 'idem-fast')
+    }`);
+    expect(doc.customerName).toBe('Bansri Novelty');
+    expect(doc.mobile).toBe('');
+    expect(doc.address).toBe('');
+    expect(doc.total).toBe(200);
+  });
+
+  test('the optional Address from the "More" section is saved on the order', async () => {
+    const db = new FakeFirestore();
+    await seedLink(db, {});
+    await seedCatalog(db, 'v1');
+    const res = await call(db, orderBody({
+      address: 'Shop 12, Main Bazaar, Anjar',
+      idempotencyKey: 'idem-addr',
+    }));
+    expect(res.statusCode).toBe(200);
+    const doc = db.docs.get(`vendors/v1/inboundOrders/${
+      tokens.inboundDocId('main', 'idem-addr')
+    }`);
+    expect(doc.address).toBe('Shop 12, Main Bazaar, Anjar');
+    expect(doc.mobile).toBe('9876543210');
   });
 
   test('revoked link -> 410 and no order written', async () => {

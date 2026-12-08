@@ -100,6 +100,15 @@ class AuthProvider extends ChangeNotifier {
   static const String _googleSignInPref = 'auth_google_signin';
   bool _googleSignIn = false;
 
+  /// Session-restore marker. TRUE while the vendor is signed in; an
+  /// EXPLICIT sign-out flips it to false ("this human chose to leave -
+  /// do not pull them back in"). A fresh install or a CLEARED app data
+  /// has no value at all - which is exactly the state where a silent
+  /// Google re-login is wanted (the vendor never chose to sign out;
+  /// the device just lost its local session). Admin revocation ends in
+  /// signOut() too, so revoked phones stay on the login screen.
+  static const String _restoreArmedPref = 'session_restore_armed';
+
   User? get user => _user;
   bool get offlineSession => _offlineSession;
   bool get restoring => _restoring;
@@ -146,6 +155,17 @@ class AuthProvider extends ChangeNotifier {
     _cachedUid = prefs.getString('cached_uid');
     _cachedEmail = prefs.getString('cached_email');
     _googleSignIn = prefs.getBool(_googleSignInPref) ?? false;
+    if (_user == null && _cachedUid == null) {
+      // Fresh install, app UPDATE that reset the auth state, or a
+      // CLEARED app data: no Firebase session and no local cache. The
+      // vendor's Google account is still on the phone (Play Services
+      // keeps it outside the app sandbox), so quietly sign them back in
+      // instead of demanding a manual login - unless they explicitly
+      // signed out (armed == false) earlier on this install.
+      if (prefs.getBool(_restoreArmedPref) != false) {
+        await _trySilentGoogleRestore();
+      }
+    }
     if (_user == null && _cachedUid == null) _googleSignIn = false;
     if (_user == null && _cachedUid != null) {
       // Signed in before, currently offline: keep working locally.
@@ -161,6 +181,67 @@ class AuthProvider extends ChangeNotifier {
     }
     _restoring = false;
     notifyListeners();
+  }
+
+  /// Silent Google re-login for the fresh/cleared state. Best-effort and
+  /// bounded: on ANY failure (no Google account on the phone, picker
+  /// dismissed, offline, Play Services missing) the normal login screen
+  /// shows - never an error, never a hang. While the attempt runs the
+  /// root gate simply keeps showing the first-launch placeholder.
+  Future<void> _trySilentGoogleRestore() async {
+    try {
+      await _googleSignInFlow().timeout(const Duration(seconds: 12));
+    } catch (_) {
+      // Fall through to the login screen.
+    }
+  }
+
+  /// The Google sign-in flow WITHOUT any busy-state handling (the
+  /// interactive login screen wraps it with busy; the silent restore
+  /// runs it bare). Returns null on success, a clean message on a
+  /// handled failure, and rethrows platform exceptions it does not
+  /// recognize.
+  Future<String?> _googleSignInFlow() async {
+    final auth = _auth;
+    if (auth == null) return _configError();
+    final gsi = GoogleSignIn.instance;
+    if (!_gsiInitialized) {
+      await gsi.initialize();
+      _gsiInitialized = true;
+    }
+    final GoogleSignInAccount account;
+    try {
+      // v7 API: authenticate() throws instead of returning null.
+      account = await gsi.authenticate();
+    } on GoogleSignInException catch (e) {
+      final code = e.code.name.toLowerCase();
+      if (code.contains('cancel')) return null; // user closed the picker
+      rethrow;
+    }
+    // v7 API: authentication is a synchronous property.
+    final idToken = account.authentication.idToken;
+    if (idToken == null || idToken.isEmpty) {
+      return _googleSetupMsg;
+    }
+    final cred = await auth.signInWithCredential(
+      GoogleAuthProvider.credential(idToken: idToken),
+    );
+    _user = cred.user;
+    _offlineSession = false;
+    await _ensureVendorOwnsDevice(_user!.uid);
+    await _cacheUid(_user?.uid, _user?.email);
+    await _setGoogleSignIn(true);
+    await _setRestoreArmed(true);
+    await _ensureAccountDoc(_user!.uid);
+    // Login email only. Google vendors skip the setup screen and go
+    // straight into the app, so any missing business profile stays
+    // empty until they choose to fill it in later.
+    await _stampProfile(_user!.uid, (_user?.email ?? '').toLowerCase(), null);
+    // Registered vendors go straight into the app; brand-new Google
+    // users land on the business-profile setup screen instead of an
+    // empty workspace.
+    await _refreshProfileSetupFlag();
+    return null;
   }
 
   /// Vendor isolation on shared phones. The local database and photo
@@ -216,6 +297,14 @@ class AuthProvider extends ChangeNotifier {
     await prefs.setBool(_googleSignInPref, value);
   }
 
+  /// Arms / disarms the silent session restore (see [_restoreArmedPref]).
+  Future<void> _setRestoreArmed(bool value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_restoreArmedPref, value);
+    } catch (_) {}
+  }
+
   /// Google Sign-In accounts differ per build: until the Firebase
   /// console has the release SHA-1 + a re-downloaded
   /// google-services.json baked into the app, every Google attempt
@@ -264,44 +353,8 @@ class AuthProvider extends ChangeNotifier {
     busy = true;
     notifyListeners();
     try {
-      final gsi = GoogleSignIn.instance;
-      // v7: initialize() must be awaited exactly once per app run.
-      if (!_gsiInitialized) {
-        await gsi.initialize();
-        _gsiInitialized = true;
-      }
-      final GoogleSignInAccount account;
-      try {
-        // v7 API: authenticate() throws instead of returning null.
-        account = await gsi.authenticate();
-      } on GoogleSignInException catch (e) {
-        final code = e.code.name.toLowerCase();
-        if (code.contains('cancel')) return null; // user closed the picker
-        rethrow;
-      }
-      // v7 API: authentication is a synchronous property.
-      final idToken = account.authentication.idToken;
-      if (idToken == null || idToken.isEmpty) {
-        return _googleSetupMsg;
-      }
-      final cred = await auth.signInWithCredential(
-        GoogleAuthProvider.credential(idToken: idToken),
-      );
-      _user = cred.user;
-      _offlineSession = false;
-      await _ensureVendorOwnsDevice(_user!.uid);
-      await _cacheUid(_user?.uid, _user?.email);
-      await _setGoogleSignIn(true);
-      await _ensureAccountDoc(_user!.uid);
-      // Login email only. Google vendors skip the setup screen and go
-      // straight into the app, so any missing business profile stays
-      // empty until they choose to fill it in later.
-      await _stampProfile(
-          _user!.uid, (_user?.email ?? '').toLowerCase(), null);
-      // Registered vendors go straight into the app; brand-new Google
-      // users land on the business-profile setup screen instead of an
-      // empty workspace.
-      await _refreshProfileSetupFlag();
+      final err = await _googleSignInFlow();
+      if (err != null) return err;
       return null;
     } on FirebaseAuthException catch (e) {
       return _authMessage(e);
@@ -592,6 +645,10 @@ class AuthProvider extends ChangeNotifier {
     await DeviceSession.I.signOutCleanup(uid);
     await _cacheUid(null);
     await _setGoogleSignIn(false);
+    // The USER chose to sign out: keep them out. The silent restore in
+    // restore() only runs while this marker is not explicitly false
+    // (it is absent again after a data clear / reinstall).
+    await _setRestoreArmed(false);
     _needsProfileSetup = false;
     try {
       await _auth?.signOut();

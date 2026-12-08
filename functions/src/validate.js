@@ -3,11 +3,20 @@
 // Pure validation for the customer checkout form and cart lines.
 // Mirrors the field limits enforced by firestore.rules so an accepted
 // order can always be imported into the vendor app without truncation.
+//
+// FAST CHECKOUT (v3): the web form shows ONLY City + Shop name by
+// default; everything else lives in an optional "More" section. So:
+//   - name   -> optional; falls back to the shop name (the vendor can
+//              still identify the customer, orders never lack a name)
+//   - mobile -> optional; when given it must be 10 digits
+//   - address-> optional free text
+//   - shop / city stay REQUIRED.
 
 const LIMITS = Object.freeze({
   name: 120,
   shop: 120,
   city: 80,
+  address: 200,
   mobile: 20,
   note: 500,
   productId: 64,
@@ -29,29 +38,37 @@ function fail(field, message) {
   return { ok: false, field, message };
 }
 
-/// Validates the checkout form: { name, shop, city, mobile, note }.
-/// name / shop / city are required; mobile MUST be 10 digits; note is
-/// optional. Returns {ok:true, value} with trimmed, length-safe values.
+/// Validates the checkout form: { name, shop, city, address, mobile,
+/// note }. shop / city are required; name is optional (falls back to
+/// the shop name); address is optional free text; mobile is optional
+/// but MUST be exactly 10 digits when given; note is optional. Returns
+/// {ok:true, value} with trimmed, length-safe values.
 function validateCheckout(body) {
   const b = body || {};
-  const name = str(b.name);
   const shop = str(b.shop);
   const city = str(b.city);
+  const name = str(b.name) || shop; // optional -> default to the shop
+  const address = str(b.address);
   const mobile = str(b.mobile);
   const note = str(b.note);
 
-  if (!name) return fail('name', 'Please enter your name.');
-  if (name.length > LIMITS.name) return fail('name', 'Name is too long.');
   if (!shop) return fail('shop', 'Please enter your shop name.');
   if (shop.length > LIMITS.shop) return fail('shop', 'Shop name is too long.');
   if (!city) return fail('city', 'Please enter your city.');
   if (city.length > LIMITS.city) return fail('city', 'City name is too long.');
-  if (!MOBILE_RE.test(mobile)) {
+  if (name.length > LIMITS.name) return fail('name', 'Name is too long.');
+  if (address.length > LIMITS.address) {
+    return fail('address', 'Address is too long.');
+  }
+  if (mobile !== '' && !MOBILE_RE.test(mobile)) {
     return fail('mobile', 'Please enter a valid 10-digit mobile number.');
   }
   if (note.length > LIMITS.note) return fail('note', 'Note is too long.');
 
-  return { ok: true, value: { name, shop, city, mobile, note } };
+  return {
+    ok: true,
+    value: { name, shop, city, address, mobile, note },
+  };
 }
 
 /// Validates and NORMALIZES the cart lines:

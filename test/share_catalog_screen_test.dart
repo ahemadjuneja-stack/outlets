@@ -66,9 +66,9 @@ void main() {
     expect(launchedUris.length, 1);
     expect(launchedUris.first.scheme, 'whatsapp');
     final shared = launchedUris.first.queryParameters['text']!;
-    // The token rides in the URL (fixed "outlets" branding); the
-    // business name is fetched from the account doc (OUTLET fallback
-    // without Firestore).
+    // The token rides in the URL (fixed "outlets" branding); the share
+    // text is STRICTLY OUTLET-branded - no vendor name lookup, no
+    // network round trip before WhatsApp opens.
     expect(shared, contains('/c/outlets-${'a1' * 16}'));
     expect(shared, contains('OUTLET'));
     expect(systemShares, isEmpty,

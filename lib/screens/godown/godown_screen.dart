@@ -139,16 +139,16 @@ class GodownScreen extends StatelessWidget {
   }
 
   /// Quick share: reuses the vendor's single link (or creates it first)
-  /// and opens WhatsApp with the professional catalog message. NO
-  /// clipboard - the text arrives inside WhatsApp / the share sheet.
+  /// and opens WhatsApp with the STRICTLY OUTLET-branded catalog
+  /// message. NO clipboard - the text arrives inside WhatsApp / the
+  /// share sheet. No business-name lookup: the OUTLET text needs no
+  /// Firestore round trip, so WhatsApp opens immediately.
   Future<void> _quickShareCatalog(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
-    final uid = context.read<AuthProvider>().uid;
     try {
       final service = ShareCatalogService();
       final link = await service.createOrGet();
-      final name = await fetchBusinessName(uid: uid);
-      await shareViaWhatsApp(buildCatalogShareText(name, link.url));
+      await shareViaWhatsApp(buildCatalogShareText(link.url));
     } catch (e) {
       messenger.showSnackBar(
         SnackBar(content: Text(ShareCatalogService.describeError(e))),

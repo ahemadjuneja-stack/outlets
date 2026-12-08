@@ -36,12 +36,13 @@ void main() {
     await LocalDb.I.resetForTest();
   });
 
-  InboundOrder makeInbound() => InboundOrder(
+  InboundOrder makeInbound({String address = ''}) => InboundOrder(
         id: 'inb_abc',
         orderNumber: 'INB26120711041234',
         customerName: 'Ramesh',
         shopName: 'Novelty Stores',
         city: 'Anjar',
+        address: address,
         mobile: '9876543210',
         note: 'evening delivery',
         status: 'new',
@@ -151,5 +152,47 @@ void main() {
     final items = await LocalDb.I.orderItems(localId);
     expect(items.first.photoPath, isNotNull);
     expect(items.first.photoPath, isNot('images/img_src.jpg')); // own copy
+  });
+
+  test('the optional checkout Address is imported into the local order',
+      () async {
+    final localId = await LocalDb.I
+        .importInboundOrder(makeInbound(address: 'Shop 12, Main Bazaar'));
+    final o = (await LocalDb.I.allOrders()).single;
+    expect(o.id, localId);
+    expect(o.address, 'Shop 12, Main Bazaar');
+
+    // Round-trips through the map form too (Firestore shape).
+    final remapped = InboundOrder.fromMap({
+      ...makeInbound(address: 'Main bazaar, shop 12').toMap(),
+      'id': 'inb_other',
+    });
+    expect(remapped.address, 'Main bazaar, shop 12');
+
+    // Older orders (before the address field existed) keep working.
+    final legacy = InboundOrder.fromMap(makeInbound().toMap()..remove('address'));
+    expect(legacy.address, '');
+  });
+
+  test('orderItemPhotoPaths returns the lean photo paths of an order',
+      () async {
+    final imgDir = Directory(p.join(root.path, 'images'));
+    await imgDir.create(recursive: true);
+    final src = File(p.join(imgDir.path, 'img_src.jpg'));
+    await src.writeAsBytes(List.filled(64, 7));
+    await LocalDb.I.upsertProduct(Product(
+      id: 'p1',
+      subcategoryId: 'sub_1',
+      name: 'Tee',
+      rate: 100,
+      photoPath: 'images/img_src.jpg',
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    ));
+    final localId = await LocalDb.I.importInboundOrder(makeInbound());
+
+    final paths = await LocalDb.I.orderItemPhotoPaths(localId);
+    expect(paths.length, 1); // only p1 has a photo
+    expect(paths.first, isNot('images/img_src.jpg')); // the private copy
+    expect(paths.first, contains('images'));
   });
 }

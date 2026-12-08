@@ -1,6 +1,6 @@
 'use strict';
 
-// Share-link business logic - SINGLE-LINK MODEL (v2).
+// Share-link business logic - SINGLE-LINK MODEL (v3, instant).
 //
 // Every vendor has EXACTLY ONE active catalog link, stored at the fixed
 // path vendors/{uid}/shareLink/main. There is no per-customer link and
@@ -25,59 +25,18 @@
 
 const tokens = require('./tokens');
 
-const MAX_PRODUCTS_PUBLISHED = 500;
 const TOKEN_MAX_LEN = 120;
-
-// sharp is optional at TEST time; in production (Blaze + Node 20) it is
-// always installed. When unavailable the already-downscaled JPEG from
-// the product document is uploaded unchanged - still never a base64
-// string in the catalog response.
-let sharp = null;
-try {
-  sharp = require('sharp'); // eslint-disable-line import/no-unresolved
-} catch (_) {
-  sharp = null;
-}
-
-async function makeThumbnail(base64) {
-  const buf = Buffer.from(String(base64), 'base64');
-  if (sharp) {
-    try {
-      return await sharp(buf)
-        .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 82 })
-        .toBuffer();
-    } catch (_) {
-      return buf;
-    }
-  }
-  return buf;
-}
-
-/// Publishes small thumbnails to Storage under an unguessable path:
-///   share/{salt}/{kind}_{docId}.jpg
-/// One bad photo must never fail the whole link: failures are skipped.
-async function publishPhotos(bucket, salt, photos) {
-  for (const photo of photos) {
-    try {
-      const bytes = await makeThumbnail(photo.base64);
-      await bucket.file(`share/${salt}/${photo.kind}_${photo.id}.jpg`)
-        .save(bytes, { contentType: 'image/jpeg', resumable: false });
-    } catch (_) {
-      // Skip this one photo; the catalog simply renders without it.
-    }
-  }
-}
+const MAX_PRODUCTS_PUBLISHED = 500;
 
 /// Same-origin photo proxy URL (served by the catalogPhoto function
 /// through the /api/photo Hosting rewrite - see firebase.json):
 ///   /api/photo?s=<salt>&f=cat_<id>.jpg
-/// WHY a proxy instead of direct Storage URLs: the proxy reads the
-/// file through the SAME Admin-SDK bucket object that published it,
-/// so photos work regardless of the project's Storage public-access
-/// rules or bucket naming (new projects have no public default
-/// bucket), they are same-origin (no CORS, custom domains just work)
-/// and the Firebase Hosting CDN caches the response (Cache-Control).
+/// WHY a proxy instead of direct Storage URLs: the proxy serves the
+/// photo through the Admin-SDK - Storage object first, and when that
+/// file is missing it falls back to the vendor's OWN Firestore
+/// photoBase64 (see src/photo.js). Photos therefore work regardless of
+/// Storage rules / bucket naming and need NO upload work at link
+/// creation - which is what makes createOrGetLink instant.
 function photoProxyUrl(salt, kind, id) {
   return `/api/photo?s=${salt}&f=${kind}_${id}.jpg`;
 }
@@ -94,27 +53,6 @@ function buildToken() {
   return `${LINK_SLUG}-${tokens.generateShareToken()}`;
 }
 
-/// Collects every public photo (category / subcategory / product) of a
-/// vendor for thumbnail publishing.
-async function collectPhotos(db, uid) {
-  const [cats, subs, prods] = await Promise.all([
-    db.collection(`vendors/${uid}/categories`).where('deleted', '==', false).limit(200).get(),
-    db.collection(`vendors/${uid}/subcategories`).where('deleted', '==', false).limit(300).get(),
-    db.collection(`vendors/${uid}/products`).where('deleted', '==', false).limit(MAX_PRODUCTS_PUBLISHED).get(),
-  ]);
-  const photos = [];
-  for (const d of cats.docs || []) {
-    if (d.data().photoBase64) photos.push({ kind: 'cat', id: d.id, base64: d.data().photoBase64 });
-  }
-  for (const d of subs.docs || []) {
-    if (d.data().photoBase64) photos.push({ kind: 'sub', id: d.id, base64: d.data().photoBase64 });
-  }
-  for (const d of prods.docs || []) {
-    if (d.data().photoBase64) photos.push({ kind: 'prod', id: d.id, base64: d.data().photoBase64 });
-  }
-  return photos;
-}
-
 /// Returns the vendor's SINGLE share-link document snapshot
 /// (vendors/{uid}/shareLink/main), or null.
 async function getLinkDoc(db, uid) {
@@ -124,14 +62,19 @@ async function getLinkDoc(db, uid) {
 
 /// Creates the vendor's single catalog link - or REUSES the active one.
 ///
-/// Semantics (v2):
-///   - No active link  -> create one (publish thumbnails first).
-///   - Active link and !regenerate -> REUSE it (same URL). If a previous
-///     sweep cleared its thumbnails (storageCleanedAt marker), they are
-///     re-published under the SAME salt first.
+/// Semantics (v3 - INSTANT):
+///   - No active link  -> create one IMMEDIATELY (one write + two index
+///     writes). NO thumbnail re-encoding and NO Storage uploads happen
+///     here anymore: the /api/photo proxy serves every photo straight
+///     from the vendor's Firestore photoBase64 when the Storage object
+///     is absent, so a brand-new link already renders all photos. This
+///     removes the old "several minutes" delay (hundreds of sequential
+///     sharp re-encodes + Storage writes) from the share flow.
+///   - Active link and !regenerate -> REUSE it (same URL). Always one
+///     plain get, nothing else.
 ///   - Active link and regenerate == true -> revoke semantics first
-///     (old token index deleted, old share/{salt}/ folder deleted), then
-///     a fresh link is created. This is the app's "Create new link".
+///     (old token + salt indexes deleted, old share/{salt}/ folder
+///     deleted best-effort), then a fresh link is created.
 ///   - A revoked (inactive) link is always replaced by a fresh one.
 ///
 /// Returns {token, slug, createdAt, reused, revokedAt}.
@@ -141,15 +84,9 @@ async function createOrGetLink({ db, bucket, uid, now, regenerate = false }) {
   const data = existing ? existing.data() : null;
 
   // REUSE: an active link stays THE link unless regenerate is requested.
+  // The photo proxy does not depend on any Storage state, so even a
+  // sweep-cleaned salt needs no rebuild work here.
   if (data && data.revokedAt == null && !regenerate) {
-    if (data.storageCleanedAt != null && bucket) {
-      // Thumbnails were swept earlier - rebuild them under the same salt
-      // so photo URLs in the catalog resolve again, then clear the
-      // marker so later calls take the fast path.
-      const photos = await collectPhotos(db, uid);
-      await publishPhotos(bucket, data.salt, photos);
-      await existing.ref.update({ storageCleanedAt: null });
-    }
     return {
       token: data.token,
       slug: data.slug || '',
@@ -166,8 +103,16 @@ async function createOrGetLink({ db, bucket, uid, now, regenerate = false }) {
     if (typeof data.tokenHash === 'string' && data.tokenHash) {
       try { await db.doc(`shareTokens/${data.tokenHash}`).delete(); } catch (_) {}
     }
+    if (typeof data.salt === 'string' && data.salt) {
+      try { await db.doc(`shareSalts/${data.salt}`).delete(); } catch (_) {}
+    }
     if (bucket && typeof data.salt === 'string' && data.salt) {
-      await deleteShareFiles(bucket, data.salt);
+      try {
+        await deleteShareFiles(bucket, data.salt);
+      } catch (_) {
+        // Leftover files are harmless (the new salt never points at
+        // them) - never let a Storage hiccup delay or fail the new link.
+      }
     }
   }
 
@@ -175,11 +120,6 @@ async function createOrGetLink({ db, bucket, uid, now, regenerate = false }) {
   const token = buildToken();
   const tokenHash = tokens.hashToken(token);
   const salt = tokens.generateSalt();
-
-  // Publish thumbnails BEFORE the link doc exists: a link that is
-  // handed out always has its photos ready.
-  const photos = await collectPhotos(db, uid);
-  await publishPhotos(bucket, salt, photos);
 
   const doc = {
     slug,
@@ -196,6 +136,10 @@ async function createOrGetLink({ db, bucket, uid, now, regenerate = false }) {
   // Public lookup index: hash -> uid. TWO GETs resolve a customer URL;
   // no collection-group query, no index, nothing to break.
   await db.doc(`shareTokens/${tokenHash}`).set({ uid, createdAt: t });
+  // Salt index: salt -> uid. The /api/photo proxy uses it ONLY for the
+  // Firestore photo fallback (it re-checks the link doc + salt match +
+  // revokedAt before serving anything).
+  await db.doc(`shareSalts/${salt}`).set({ uid, createdAt: t });
   return {
     token,
     slug,
@@ -253,13 +197,18 @@ async function deleteShareFiles(bucket, salt) {
   const prefix = `share/${salt}/`;
   const snap = await bucket.getFiles({ prefix });
   const files = (snap && snap[0]) || [];
+  // Concurrent chunks (16 at a time): a 500-file folder no longer takes
+  // 500 sequential round trips.
   let failures = 0;
-  for (const f of files) {
-    try {
-      await f.delete();
-    } catch (_) {
-      failures++;
-    }
+  const CHUNK = 16;
+  for (let i = 0; i < files.length; i += CHUNK) {
+    const results = await Promise.all(
+      files.slice(i, i + CHUNK).map((f) =>
+        f.delete().catch(() => {
+          failures++;
+        })),
+    );
+    void results;
   }
   if (failures > 0) {
     const err = new Error(`${failures} of ${files.length} file(s) could not be deleted`);
@@ -394,7 +343,6 @@ async function buildCatalog({ db, bucketName, uid, link }) {
 
 
 module.exports = {
-  MAX_PRODUCTS_PUBLISHED,
   TOKEN_MAX_LEN,
   createOrGetLink,
   revokeLink,
@@ -407,6 +355,4 @@ module.exports = {
   LINK_SLUG,
   buildToken,
   photoProxyUrl,
-  publishPhotos,
-  collectPhotos,
 };

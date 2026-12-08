@@ -469,8 +469,9 @@ class Tombstone {
 }
 
 /// One line item of an INBOUND order - placed by a customer through
-/// the share-catalog web link (no photos: the vendor's own local
-/// catalog provides the photos while packing).
+/// the share-catalog web link. Photos come from the vendor's own local
+/// catalog at render time (productId lookup) so every line item can
+/// show its product thumbnail while packing.
 class InboundItem {
   final String productId;
   final String name;
@@ -516,6 +517,9 @@ class InboundOrder {
   final String customerName;
   final String shopName;
   final String city;
+  /// Optional delivery address collected in the checkout's "More"
+  /// section (empty when the customer skipped it).
+  final String address;
   final String mobile;
   final String note;
   final String status; // 'new' | 'accepted' | 'rejected'
@@ -529,6 +533,7 @@ class InboundOrder {
     required this.customerName,
     required this.shopName,
     required this.city,
+    this.address = '',
     required this.mobile,
     required this.note,
     required this.status,
@@ -547,6 +552,7 @@ class InboundOrder {
         'customerName': customerName,
         'shopName': shopName,
         'city': city,
+        'address': address,
         'mobile': mobile,
         'note': note,
         'status': status,
@@ -561,6 +567,7 @@ class InboundOrder {
         customerName: (m['customerName'] ?? '') as String,
         shopName: (m['shopName'] ?? '') as String,
         city: (m['city'] ?? '') as String,
+        address: (m['address'] ?? '') as String,
         mobile: (m['mobile'] ?? '') as String,
         note: (m['note'] ?? '') as String,
         status: (m['status'] ?? 'new') as String,

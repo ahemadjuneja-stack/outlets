@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../app_theme.dart';
+import '../../data/local_db.dart';
 import '../../data/sync_service.dart';
 import '../../models.dart';
 import '../../state/orders_provider.dart';
@@ -13,10 +14,13 @@ import 'order_detail_screen.dart';
 /// "CITY - SHOP NAME" on one line (same font, city first), the date +
 /// time below in small text, and a compact status chip. Every strip
 /// gets its own accent color (cycled) so consecutive orders are easy
-/// to tell apart at a glance. The filter defaults to "Pending";
-/// completed orders move to "Done". Tap an order to open the full
-/// packing view with product photos (one photo per product, variants
-/// listed inside), customer notes and per-item stock tools.
+/// to tell apart at a glance, and a small strip of the ordered
+/// products' photos (snapshotted per line item when the order was
+/// placed / imported) so an order can be identified by its products at
+/// a glance. The filter defaults to "Pending"; completed orders move
+/// to "Done". Tap an order to open the full packing view with product
+/// photos (one photo per product, variants listed inside), customer
+/// notes and per-item stock tools.
 ///
 /// EMBEDDED: rendered INSIDE the Orders tab (Orders | Incoming segment,
 /// see OrdersTabScreen) - no Scaffold/AppBar of its own.
@@ -176,6 +180,10 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 ),
                 Padding(
                   padding: const EdgeInsets.only(right: 10),
+                  child: _OrderThumbStrip(orderId: o.id),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
                   child: _statusChip(o, color),
                 ),
               ],
@@ -217,5 +225,68 @@ class _OrdersScreenState extends State<OrdersScreen> {
         ),
       ),
     );
+  }
+}
+
+/// Product-photo strip on an order-list card: up to 3 line-item photo
+/// thumbnails from the order's OWN snapshots (one lean indexed query,
+/// no base64, never). Orders whose items carry no photos (very old
+/// orders) render without a strip - the clean placeholder only appears
+/// in the detail view, never as noise in the list.
+class _OrderThumbStrip extends StatefulWidget {
+  final String orderId;
+  const _OrderThumbStrip({required this.orderId});
+
+  @override
+  State<_OrderThumbStrip> createState() => _OrderThumbStripState();
+}
+
+class _OrderThumbStripState extends State<_OrderThumbStrip> {
+  static const double _size = 40.0;
+  static const int _maxShown = 3;
+
+  List<String>? _paths;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+  Future<void> _load() async {
+    final paths =
+        await LocalDb.I.orderItemPhotoPaths(widget.orderId, limit: _maxShown);
+    if (mounted) setState(() => _paths = paths);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final paths = _paths;
+    if (paths == null) {
+      // Reserve the strip's width while the lean query runs so the card
+      // does not reflow once the photos arrive.
+      return const SizedBox(width: _size, height: _size);
+    }
+    if (paths.isEmpty) return const SizedBox.shrink();
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      for (var i = 0; i < paths.length; i++) ...[
+        if (i > 0) const SizedBox(width: 4),
+        Container(
+          width: _size,
+          height: _size,
+          decoration: BoxDecoration(
+            color: AppColors.photoBg,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: AppColors.border, width: 1),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: SyncedImage(
+            photoPath: paths[i],
+            width: _size,
+            height: _size,
+            cacheWidth: (_size * 2).round(),
+          ),
+        ),
+      ],
+    ]);
   }
 }

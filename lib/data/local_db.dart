@@ -563,7 +563,7 @@ class LocalDb {
           'customer_name': o.customerName,
           'shop_name': o.shopName,
           'city': o.city,
-          'address': '',
+          'address': o.address,
           'mobile': o.mobile,
           'note': o.note,
           'status': 'new',
@@ -619,6 +619,29 @@ class LocalDb {
         where: 'inbound_id = ?', whereArgs: [inboundId], limit: 1);
     if (rows.isEmpty) return null;
     return rows.first['order_id'] as String?;
+  }
+
+  /// LEAN photo paths of an order's line items (up to [limit] non-empty
+  /// ones, in insertion order). Used by the order-list card strips so a
+  /// vendor can identify an order by its product photos WITHOUT opening
+  /// it: one tiny indexed query per card, never any photo_base64.
+  Future<List<String>> orderItemPhotoPaths(String orderId,
+      {int limit = 3}) async {
+    final db = await database;
+    final rows = await db.query('order_items',
+        columns: ['photo_path'],
+        where: 'order_id = ?',
+        whereArgs: [orderId],
+        orderBy: 'id ASC');
+    final out = <String>[];
+    for (final r in rows) {
+      final p = r['photo_path'] as String?;
+      if (p != null && p.isNotEmpty) {
+        out.add(p);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
   }
 
   /// Changes one line item's quantity and recalculates the order totals +
