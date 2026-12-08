@@ -1,4 +1,3 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:outlet/models.dart';
 import 'package:outlet/utils/app_share.dart';

@@ -8,7 +8,6 @@ import '../../config/legal.dart';
 import '../../data/share_catalog.dart';
 import '../../state/auth_provider.dart';
 import '../../utils/app_share.dart';
-import '../../widgets/common.dart';
 import '../../widgets/error_boundary.dart';
 
 /// Share Catalog Link (v2) - ONE link per vendor, NO expiry.
