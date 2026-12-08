@@ -67,6 +67,10 @@ class SyncService extends ChangeNotifier {
   Timer? _debounce;
   Timer? _loop;
 
+  /// Early retries of a failing FIRST sync (see run's finally block).
+  Timer? _quickRetry;
+  int _firstSyncRetries = 0;
+
   bool syncing = false;
   DateTime? lastSyncAt;
   void Function()? onSyncDone;
@@ -145,6 +149,8 @@ class SyncService extends ChangeNotifier {
     _loop?.cancel();
     _loop = null;
     _debounce?.cancel();
+    _quickRetry?.cancel();
+    _quickRetry = null;
     notifyListeners();
   }
 
@@ -163,6 +169,8 @@ class SyncService extends ChangeNotifier {
     _loop?.cancel();
     _loop = null;
     _debounce?.cancel();
+    _quickRetry?.cancel();
+    _quickRetry = null;
     while (syncing) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
@@ -335,7 +343,10 @@ class SyncService extends ChangeNotifier {
         await _reportStage('pull', e, s);
       }
       lastPushFailed = pushFailed || _failures.isNotEmpty;
-      if (!lastPushFailed) lastSyncAt = DateTime.now();
+      if (!lastPushFailed) {
+        lastSyncAt = DateTime.now();
+        _firstSyncRetries = 0; // a clean run resets the fast-retry ladder
+      }
     } finally {
       // Recount the rows that are still waiting, whatever happened.
       try {
@@ -344,6 +355,27 @@ class SyncService extends ChangeNotifier {
       syncing = false;
       notifyListeners();
       onSyncDone?.call();
+      // First-sync fast retry: after an app UPDATE or a reinstall the
+      // local database is EMPTY and the vendor stares at "Catalog is
+      // empty" until the next 2-minute tick. When the very first sync
+      // runs failed (the network is often not up yet when the app
+      // auto-restarts after an OTA install), retry sooner - 15s, 30s,
+      // 45s... bounded at 4 tries, then the normal 2-minute loop takes
+      // over. A dead network can never turn this into a busy loop.
+      if (lastSyncAt == null &&
+          _vendorId != null &&
+          (lastPushFailed || _failures.isNotEmpty)) {
+        _firstSyncRetries++;
+        if (_firstSyncRetries <= 4) {
+          _quickRetry?.cancel();
+          _quickRetry = Timer(
+            Duration(seconds: 15 * _firstSyncRetries),
+            () {
+              if (_vendorId != null && !syncing) run();
+            },
+          );
+        }
+      }
     }
   }
 

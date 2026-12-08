@@ -665,7 +665,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     }
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => _OrderImageViewer(items: items, initialIndex: index),
+        builder: (_) => OrderImageViewer(items: items, initialIndex: index),
       ),
     );
   }
@@ -697,17 +697,21 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 /// zoomed the page swipe is FROZEN so the photo stays locked on screen
 /// until the user zooms back out. A caption bar shows which item (name,
 /// variant, qty) you are looking at.
-class _OrderImageViewer extends StatefulWidget {
+///
+/// Public because the INBOUND order detail screen reuses it - an order
+/// placed through the catalog web link opens the exact same photo viewer
+/// as a normal phone order.
+class OrderImageViewer extends StatefulWidget {
   final List<OrderItem> items;
   final int initialIndex;
 
-  const _OrderImageViewer({required this.items, required this.initialIndex});
+  const OrderImageViewer({super.key, required this.items, required this.initialIndex});
 
   @override
-  State<_OrderImageViewer> createState() => _OrderImageViewerState();
+  State<OrderImageViewer> createState() => _OrderImageViewerState();
 }
 
-class _OrderImageViewerState extends State<_OrderImageViewer> {
+class _OrderImageViewerState extends State<OrderImageViewer> {
   late final PageController _controller;
   late int _index;
   final Map<int, TransformationController> _zoomControllers = {};
