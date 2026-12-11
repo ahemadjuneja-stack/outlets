@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:outlet/main.dart';
+import 'package:outlet/data/sync_service.dart';
 import 'package:outlet/screens/home_shell.dart';
 import 'package:outlet/screens/login_screen.dart';
 import 'package:outlet/state/auth_provider.dart';
@@ -19,10 +20,15 @@ void main() {
   });
 
   /// Dispose whatever root is mounted so no OTA timer survives the test
-  /// (HomeShell.dispose cancels its periodic update timer).
+  /// (HomeShell.dispose cancels its periodic update timer). HomeShell also
+  /// attaches the global sync engine as soon as auth resolves, so stop it
+  /// too: otherwise its periodic/watchdog timers outlive the widget tree.
   Future<void> disposeRoot(WidgetTester tester) async {
     await tester.pump(const Duration(minutes: 13)); // fire one-shot timers
     await tester.pumpWidget(const SizedBox.shrink());
+    // Auth may have resolved during the pump above and attached the sync
+    // engine: stop its periodic/watchdog timers before the test ends.
+    SyncService.I.detach();
     await tester.pump(const Duration(milliseconds: 10));
   }
 

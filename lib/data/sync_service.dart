@@ -71,7 +71,46 @@ class SyncService extends ChangeNotifier {
   Timer? _quickRetry;
   int _firstSyncRetries = 0;
 
+  /// Watchdog for the CURRENT run (see [stuckAfter]).
+  Timer? _watchdog;
+
+  /// Identifies the current run. A wedged run that was released by the
+  /// watchdog / a manual retry must NOT touch the state of a newer run
+  /// when its late `finally` eventually executes.
+  int _runToken = 0;
+
+  /// Token of the run currently doing work (null while idle). Used by
+  /// [_noteProgress] to re-arm the watchdog after every row/page so a
+  /// LONG but healthy full re-pull is never mistaken for a wedged one.
+  int? _activeRunToken;
+
+  /// When the watchdog was last (re)armed - throttles the per-row
+  /// heartbeat so a 1000-row push does not create 1000 Timers.
+  DateTime? _watchdogArmedAt;
+
   bool syncing = false;
+
+  /// When the current run started (null while idle). A run that never
+  /// finishes used to leave `syncing` true forever, which disabled the
+  /// sync button and blocked every later run - the "sync stopped and the
+  /// button does nothing" state after long inactivity.
+  DateTime? runStartedAt;
+
+  /// A run older than this is treated as wedged (a Firestore request
+  /// stuck on a half-open connection). The pill becomes tappable again
+  /// ("taking too long - tap to retry") and an automatic retry follows,
+  /// so the sync button can never stay disabled forever.
+  static const Duration stuckAfter = Duration(minutes: 2);
+
+  /// True while a run is active and still within [stuckAfter].
+  bool get runActive => syncing && !runStuck;
+
+  /// True when the engine has been "syncing" for too long.
+  bool get runStuck =>
+      syncing &&
+      runStartedAt != null &&
+      DateTime.now().difference(runStartedAt!) >= stuckAfter;
+
   DateTime? lastSyncAt;
   void Function()? onSyncDone;
 
@@ -105,6 +144,11 @@ class SyncService extends ChangeNotifier {
   // CLIENT-clock milliseconds and must never be compared with server
   // Timestamp values. They are deleted by the one-time migration below.
   static const _repullDoneKey = 'sync_full_repull_v2_done';
+
+  /// Last time an empty local catalog triggered a full re-pull. Prevents
+  /// a genuinely empty vendor account from re-reading the cloud on every
+  /// 2-minute tick while still recovering immediately after data loss.
+  static const emptyRepullKey = 'sync_empty_repull_at';
   static const _catCursorKey = 'lastSync_categories';
   static const _subCursorKey = 'lastSync_subcategories';
   static const _prodCursorKey = 'lastSync_products';
@@ -137,11 +181,24 @@ class SyncService extends ChangeNotifier {
   String? get vendorId => _vendorId;
 
   void attach(String uid) {
-    if (_vendorId == uid && _loop != null) return;
+    final sameVendor = _vendorId == uid;
+    if (sameVendor && _loop != null && !runStuck) return;
+    if (!sameVendor) {
+      // A different vendor: abandon any run that belonged to the previous
+      // one instead of letting its guard swallow the new attach.
+      _firstSyncRetries = 0;
+      _runToken++;
+      _activeRunToken = null;
+      _watchdog?.cancel();
+      _watchdog = null;
+      syncing = false;
+      runStartedAt = null;
+    }
     _vendorId = uid;
     _loop?.cancel();
     _loop = Timer.periodic(const Duration(seconds: 120), (_) => run());
-    run();
+    // If a run of THIS vendor is wedged, attach must release it too.
+    run(force: runStuck);
   }
 
   void detach() {
@@ -151,6 +208,15 @@ class SyncService extends ChangeNotifier {
     _debounce?.cancel();
     _quickRetry?.cancel();
     _quickRetry = null;
+    _watchdog?.cancel();
+    _watchdog = null;
+    // Invalidate any in-flight run: its late finally must not re-enable
+    // the engine for the NEXT vendor or overwrite the idle state.
+    _runToken++;
+    _activeRunToken = null;
+    syncing = false;
+    runStartedAt = null;
+    _firstSyncRetries = 0;
     notifyListeners();
   }
 
@@ -164,6 +230,9 @@ class SyncService extends ChangeNotifier {
   /// `run()` sets `syncing` synchronously at its start, so by the time we
   /// poll, a run that started before is already visible; a timer that has
   /// not fired yet is cancelled and can never start.
+  ///
+  /// The drain is BOUNDED: a wedged request must not hang account
+  /// deletion forever. After 30s the run is invalidated instead.
   Future<void> shutdown() async {
     _vendorId = null;
     _loop?.cancel();
@@ -171,9 +240,16 @@ class SyncService extends ChangeNotifier {
     _debounce?.cancel();
     _quickRetry?.cancel();
     _quickRetry = null;
-    while (syncing) {
+    _watchdog?.cancel();
+    _watchdog = null;
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    while (syncing && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+    _runToken++;
+    _activeRunToken = null;
+    syncing = false;
+    runStartedAt = null;
     notifyListeners();
   }
 
@@ -302,42 +378,58 @@ class SyncService extends ChangeNotifier {
   // Run
   // ------------------------------------------------------------------
 
-  Future<void> run() async {
+  Future<void> run({bool force = false}) async {
     final uid = _vendorId;
-    if (uid == null || syncing) return;
+    if (uid == null) return;
+    // A wedged run may be released by a manual retry/attach, but a
+    // NORMAL run in progress is never overlapped.
+    if (syncing && !(force && runStuck)) return;
+
+    final token = ++_runToken;
+    _activeRunToken = token;
+    _watchdogFired = false;
     syncing = true;
+    runStartedAt = DateTime.now();
     _failures.clear();
     notifyListeners();
+
+    _armWatchdog(token);
+
     var pushFailed = false;
     try {
       // Each stage is isolated: one failing collection must not stop
       // the others from being pushed or pulled.
       try {
         await _pushCategories(uid);
+        _noteProgress();
       } catch (e, s) {
         pushFailed = true;
         await _reportStage('categories', e, s);
       }
       try {
         await _pushSubcategories(uid);
+        _noteProgress();
       } catch (e, s) {
         pushFailed = true;
         await _reportStage('subcategories', e, s);
       }
       try {
         await _pushProducts(uid);
+        _noteProgress();
       } catch (e, s) {
         pushFailed = true;
         await _reportStage('products', e, s);
       }
       try {
         await _pushOrders(uid);
+        _noteProgress();
       } catch (e, s) {
         pushFailed = true;
         await _reportStage('orders', e, s);
       }
       try {
         await _pull(uid);
+        _noteProgress();
       } catch (e, s) {
         // Offline / Firebase unreachable: keep calm, retry on next cycle.
         await _reportStage('pull', e, s);
@@ -348,33 +440,116 @@ class SyncService extends ChangeNotifier {
         _firstSyncRetries = 0; // a clean run resets the fast-retry ladder
       }
     } finally {
+      if (token == _runToken) {
+        _watchdog?.cancel();
+        _watchdog = null;
+        _activeRunToken = null;
+        if (_watchdogFiredFor(token)) {
+          // The run finished after the watchdog had already released the
+          // guard: drop the synthetic timeout marker and record the real
+          // outcome instead.
+          _failures
+              .removeWhere((f) => f.entity == 'sync' && f.id == 'timeout');
+          lastPushFailed = pushFailed || _failures.isNotEmpty;
+          if (!lastPushFailed) lastSyncAt = DateTime.now();
+        }
+        runStartedAt = null;
+      }
       // Recount the rows that are still waiting, whatever happened.
       try {
         pendingCount = await LocalDb.I.pendingSyncCount();
       } catch (_) {}
+      if (token == _runToken) {
+        syncing = false;
+        notifyListeners();
+        onSyncDone?.call();
+        _scheduleFirstSyncRetry();
+      }
+    }
+  }
+
+  /// (Re)arms the inactivity watchdog for [token]. Called when a run
+  /// starts and again after every row/page ([_noteProgress]), so only a
+  /// request that makes NO progress for [stuckAfter] is treated as wedged.
+  void _armWatchdog(int token) {
+    _watchdog?.cancel();
+    _watchdogArmedAt = DateTime.now();
+    _watchdog = Timer(stuckAfter, () {
+      if (!syncing || token != _runToken) return;
+      _watchdogFired = true;
+      _watchdogFiredToken = token;
+      _activeRunToken = null;
+      // Release the guard: the sync button must always answer again,
+      // even if a Firestore request never completes.
       syncing = false;
+      runStartedAt = null;
+      lastPushFailed = true;
+      _failures.add(SyncFailure(
+        entity: 'sync',
+        id: 'timeout',
+        reason: 'taking too long',
+        at: DateTime.now(),
+      ));
       notifyListeners();
-      onSyncDone?.call();
-      // First-sync fast retry: after an app UPDATE or a reinstall the
-      // local database is EMPTY and the vendor stares at "Catalog is
-      // empty" until the next 2-minute tick. When the very first sync
-      // runs failed (the network is often not up yet when the app
-      // auto-restarts after an OTA install), retry sooner - 15s, 30s,
-      // 45s... bounded at 4 tries, then the normal 2-minute loop takes
-      // over. A dead network can never turn this into a busy loop.
-      if (lastSyncAt == null &&
-          _vendorId != null &&
-          (lastPushFailed || _failures.isNotEmpty)) {
-        _firstSyncRetries++;
-        if (_firstSyncRetries <= 4) {
-          _quickRetry?.cancel();
-          _quickRetry = Timer(
-            Duration(seconds: 15 * _firstSyncRetries),
-            () {
-              if (_vendorId != null && !syncing) run();
-            },
-          );
-        }
+      // Recover automatically too - the vendor may never tap the pill.
+      _scheduleRecoveryRetry();
+    });
+  }
+
+  /// Heartbeat from the run body: work is still moving, so push the
+  /// watchdog deadline out. A healthy multi-minute full re-pull is never
+  /// killed; only a genuinely stuck request is.
+  void _noteProgress() {
+    final token = _activeRunToken;
+    if (token == null || token != _runToken || !syncing) return;
+    final now = DateTime.now();
+    final armedAt = _watchdogArmedAt;
+    if (armedAt != null &&
+        now.difference(armedAt) < const Duration(seconds: 30)) {
+      return; // recent enough - avoid timer churn on every row
+    }
+    _armWatchdog(token);
+  }
+
+  /// True when [token]'s run was already released by the watchdog: its
+  /// late `finally` must then remove the synthetic timeout marker and
+  /// record the real outcome instead.
+  bool _watchdogFiredFor(int token) =>
+      _watchdogFired && _watchdogFiredToken == token;
+
+  // Set by the watchdog callback of the CURRENT run (see above).
+  bool _watchdogFired = false;
+  int _watchdogFiredToken = -1;
+
+  /// Retry shortly after the watchdog released a wedged run. Bounded by
+  /// the normal `syncing` guard, so it can never become a busy loop.
+  void _scheduleRecoveryRetry() {
+    _quickRetry?.cancel();
+    _quickRetry = Timer(const Duration(seconds: 15), () {
+      if (_vendorId != null && !syncing) run();
+    });
+  }
+
+  /// First-sync fast retry: after an app UPDATE or a reinstall the local
+  /// database is EMPTY and the vendor stares at "Catalog is empty" until
+  /// the next 2-minute tick. When the very first sync runs failed (the
+  /// network is often not up yet when the app auto-restarts after an OTA
+  /// install), retry sooner - 15s, 30s, 45s... bounded at 4 tries, then
+  /// the normal 2-minute loop takes over. A dead network can never turn
+  /// this into a busy loop.
+  void _scheduleFirstSyncRetry() {
+    if (lastSyncAt == null &&
+        _vendorId != null &&
+        (lastPushFailed || _failures.isNotEmpty)) {
+      _firstSyncRetries++;
+      if (_firstSyncRetries <= 4) {
+        _quickRetry?.cancel();
+        _quickRetry = Timer(
+          Duration(seconds: 15 * _firstSyncRetries),
+          () {
+            if (_vendorId != null && !syncing) run();
+          },
+        );
       }
     }
   }
@@ -399,6 +574,7 @@ class SyncService extends ChangeNotifier {
     required Future<void> Function(String id, Map<String, dynamic> remote) adopt,
   }) async {
     for (final row in rows) {
+      _noteProgress();
       final id = idOf(row);
       final localUpdated = updatedAtOf(row);
       try {
@@ -514,6 +690,7 @@ class SyncService extends ChangeNotifier {
   Future<void> _pushOrders(String uid) async {
     final rows = await LocalDb.I.dirtyOrders();
     for (final o in rows) {
+      _noteProgress();
       try {
         final ref = FirebaseFirestore.instance.doc('vendors/$uid/orders/${o.id}');
         final itemsRef = ref.collection('items');
@@ -738,7 +915,26 @@ class SyncService extends ChangeNotifier {
     // One-time migration for installs that used the old CLIENT-clock
     // cursors: read every doc ONCE (including legacy docs that have no
     // syncedAt at all), store the new SERVER-time cursors, flip the flag.
-    final fullRepull = !(prefs.getBool(_repullDoneKey) ?? false);
+    var fullRepull = !(prefs.getBool(_repullDoneKey) ?? false);
+    if (!fullRepull) {
+      // SELF-HEAL: the cursor state says a full pull already happened,
+      // but the local catalog is EMPTY. That is the state after an app
+      // update / DB repair / storage cleanup that lost the cache while
+      // SharedPreferences survived - without this check every run would
+      // query "everything after the cursor", apply nothing new, and the
+      // vendor would stare at an empty catalog forever. One full re-pull
+      // repairs it; a genuinely empty vendor is rate-limited so this
+      // cannot become a full read on every tick.
+      try {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final last = prefs.getInt(emptyRepullKey) ?? 0;
+        final cooldown = const Duration(hours: 6).inMilliseconds;
+        if (now - last > cooldown && await LocalDb.I.isCatalogEmpty()) {
+          fullRepull = true;
+          await prefs.setInt(emptyRepullKey, now);
+        }
+      } catch (_) {}
+    }
     if (fullRepull) {
       for (final k in [
         'lastPull_categories',
@@ -883,6 +1079,7 @@ class SyncService extends ChangeNotifier {
     if (queue.isEmpty) return;
     var changed = false;
     for (final id in queue.ids.toList()) {
+      _noteProgress();
       try {
         final snap =
             await col.doc(id).get(const GetOptions(source: Source.server));
@@ -927,7 +1124,9 @@ class SyncService extends ChangeNotifier {
         legacy: legacy,
       ).get(const GetOptions(source: Source.server));
       if (snap.docs.isEmpty) break;
+      _noteProgress();
       for (final d in snap.docs) {
+        _noteProgress();
         final data = d.data();
         final created = ((data['createdAt'] as num?) ?? 0).toInt();
         final cursor = PullCursor(_docCursorUs(legacy, data), d.id);
@@ -988,7 +1187,9 @@ class SyncService extends ChangeNotifier {
           legacy: legacy,
         ).get(const GetOptions(source: Source.server));
         if (snap.docs.isEmpty) break;
+        _noteProgress();
         for (final d in snap.docs) {
+          _noteProgress();
           final data = d.data();
           try {
             await apply(d.id, data);

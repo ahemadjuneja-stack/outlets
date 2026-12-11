@@ -488,6 +488,20 @@ class LocalDb {
     return n;
   }
 
+  /// True when the local catalog has no live rows at all. SyncService
+  /// uses this to detect a lost cache (app update, DB repair, storage
+  /// cleanup) while the sync cursor survived, and then performs one full
+  /// re-pull instead of leaving the vendor on an empty catalog forever.
+  Future<bool> isCatalogEmpty() async {
+    final db = await database;
+    for (final t in ['categories', 'subcategories', 'products']) {
+      final c = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM $t WHERE deleted = 0'));
+      if ((c ?? 0) > 0) return false;
+    }
+    return true;
+  }
+
   /// True when an order id already exists (order ids must be unique -
   /// a collision used to merge two different orders into one).
   Future<bool> orderExists(String id) async {

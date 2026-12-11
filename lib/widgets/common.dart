@@ -465,11 +465,11 @@ class SyncPill extends StatelessWidget {
                   children: [
                     Expanded(
                       child: OutlinedButton.icon(
-                        onPressed: s.syncing
+                        onPressed: s.runActive
                             ? null
                             : () {
                                 Navigator.of(sheetContext).pop();
-                                s.run();
+                                s.run(force: s.runStuck);
                               },
                         icon: const Icon(Icons.refresh),
                         label: const Text('Retry now'),
@@ -497,13 +497,21 @@ class SyncPill extends StatelessWidget {
       animation: s,
       builder: (context, _) {
         final hasFailures = s.failures.isNotEmpty;
+        final stuck = s.runStuck;
+        final running = s.runActive;
         final IconData icon;
         final Color color;
         final String tooltip;
-        if (s.syncing) {
+        if (running) {
           icon = Icons.sync;
           color = AppColors.accent;
           tooltip = 'Syncing...';
+        } else if (stuck) {
+          // A run older than SyncService.stuckAfter: the watchdog has
+          // released the guard, so THIS tap always starts a fresh run.
+          icon = Icons.sync_problem;
+          color = AppColors.danger;
+          tooltip = 'Sync is taking too long - tap to retry';
         } else if (hasFailures) {
           icon = Icons.error_outline;
           color = AppColors.danger;
@@ -554,10 +562,15 @@ class SyncPill extends StatelessWidget {
                 ),
             ],
           ),
-          onPressed: s.syncing
+          onPressed: running
               ? null
               : () {
-                  if (hasFailures) {
+                  if (stuck) {
+                    // The watchdog released a wedged run: this tap must
+                    // answer immediately instead of being swallowed by
+                    // the old `syncing` guard.
+                    s.run(force: true);
+                  } else if (hasFailures) {
                     _showFailures(context);
                   } else {
                     s.run();

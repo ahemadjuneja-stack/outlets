@@ -9,6 +9,7 @@ import '../data/update_service.dart';
 import '../state/auth_provider.dart';
 import '../state/settings_provider.dart';
 import '../widgets/pin_gate.dart';
+import '../widgets/sign_out_tile.dart';
 import 'admin_screen.dart';
 import 'privacy_policy_screen.dart';
 
@@ -210,6 +211,8 @@ class SettingsScreen extends StatelessWidget {
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
           ),
           const SizedBox(height: 10),
+          const SignOutTile(),
+          const SizedBox(height: 12),
           Container(
             decoration: BoxDecoration(
               color: AppColors.surface,

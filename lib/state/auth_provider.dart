@@ -319,6 +319,7 @@ class AuthProvider extends ChangeNotifier {
           // New server-clock cursors + the one-time re-pull flag: the
           // next vendor must re-pull everything for its own subtree.
           ...SyncService.cursorKeys,
+          SyncService.emptyRepullKey,
           'ota_github_etag_v2',
         ]) {
           await p.remove(k);

@@ -53,6 +53,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   /// NOT re-read every product photo from SQLite.
   int _lastRevision = -1;
 
+  /// Auth listener: HomeShell can be mounted during the offline-first
+  /// startup BEFORE restore() has produced a uid (see main.dart). _boot
+  /// used to run once and bail out on `uid == null`, leaving the sync
+  /// engine unattached forever - the "no data and the sync button does
+  /// nothing" state. The listener re-runs _boot the moment auth resolves.
+  AuthProvider? _auth;
+  String? _bootUid;
+  bool _booting = false;
+
   @override
   void initState() {
     super.initState();
@@ -70,10 +79,31 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final auth = context.read<AuthProvider>();
+    if (identical(auth, _auth)) return;
+    _auth?.removeListener(_onAuthChanged);
+    _auth = auth..addListener(_onAuthChanged);
+  }
+
+  @override
   void dispose() {
+    _auth?.removeListener(_onAuthChanged);
     _otaTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  /// Fired when restore()/silent re-login finishes (or the vendor signs
+  /// in). Attaches sync as soon as a uid exists, even if the first _boot
+  /// ran while auth was still restoring.
+  void _onAuthChanged() {
+    if (!mounted) return;
+    final uid = context.read<AuthProvider>().uid;
+    if (uid == null) return;
+    if (uid == _bootUid && SyncService.I.vendorId == uid) return;
+    _boot();
   }
 
   @override
@@ -93,8 +123,18 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       // Nudge the sync engine on resume: while the app was backgrounded
       // the 2-minute loop kept firing on a (possibly dead) network, so
       // coming back should re-check immediately. run() is re-entrancy
-      // safe (it returns early while another run is in flight).
-      CrashReporter.guard('sync-resume', () async => SyncService.I.run());
+      // safe (it returns early while another run is in flight). If the
+      // engine was never attached (auth restored while the app was
+      // backgrounded), attach it now - a bare run() would do nothing.
+      if (SyncService.I.vendorId == null) {
+        _boot();
+      } else {
+        // If the previous run wedged while the app was suspended, a plain
+        // run() would be swallowed by its guard: force it past the stale
+        // `syncing` flag so data refreshes immediately on resume.
+        CrashReporter.guard('sync-resume',
+            () async => SyncService.I.run(force: SyncService.I.runStuck));
+      }
       // Coming back to the app: refresh this phone's session heartbeat
       // so the slot is marked ACTIVE again right away.
       DeviceSession.I.beatNow();
@@ -107,35 +147,40 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   Future<void> _boot() async {
-    if (!mounted) return;
+    if (!mounted || _booting) return;
     final uid = context.read<AuthProvider>().uid;
     if (uid == null) return;
-
-    _reloadAll();
-    _lastRevision = SyncService.I.dataRevision;
-    SyncService.I.attach(uid);
-    SyncService.I.onSyncDone = _onSyncDone;
-    // One-time background migration: photos stored by older app
-    // versions are re-compressed to the v2 WhatsApp-level size (ONLY
-    // SHRINKS - files that already fit are never touched).
-    ImageStore.migrateOversized();
-    // Live watch on inbound (customer web) orders - stream based, so
-    // new orders appear instantly while the app is open.
-    CrashReporter.guardSync(
-        'incoming', () => context.read<InboundProvider>().listen(uid));
-    // Fire and forget - ACTIVE session registration (a slot only counts
-    // while the app is actually running on that phone).
-    final ok = await DeviceSession.I.register(uid);
-    if (!mounted) return;
-    if (!ok) {
-      setState(() => _deviceLimitHit = true);
-      return;
+    _booting = true;
+    _bootUid = uid;
+    try {
+      _reloadAll();
+      _lastRevision = SyncService.I.dataRevision;
+      SyncService.I.attach(uid);
+      SyncService.I.onSyncDone = _onSyncDone;
+      // One-time background migration: photos stored by older app
+      // versions are re-compressed to the v2 WhatsApp-level size (ONLY
+      // SHRINKS - files that already fit are never touched).
+      ImageStore.migrateOversized();
+      // Live watch on inbound (customer web) orders - stream based, so
+      // new orders appear instantly while the app is open.
+      CrashReporter.guardSync(
+          'incoming', () => context.read<InboundProvider>().listen(uid));
+      // Fire and forget - ACTIVE session registration (a slot only counts
+      // while the app is actually running on that phone).
+      final ok = await DeviceSession.I.register(uid);
+      if (!mounted) return;
+      if (!ok) {
+        setState(() => _deviceLimitHit = true);
+        return;
+      }
+      if (_deviceLimitHit) setState(() => _deviceLimitHit = false);
+      await Future.delayed(const Duration(seconds: 3));
+      if (!mounted) return;
+      // First OTA check of this session (silent pre-download + prompt).
+      backgroundUpdateCheck(context);
+    } finally {
+      _booting = false;
     }
-    if (_deviceLimitHit) setState(() => _deviceLimitHit = false);
-    await Future.delayed(const Duration(seconds: 3));
-    if (!mounted) return;
-    // First OTA check of this session (silent pre-download + prompt).
-    backgroundUpdateCheck(context);
   }
 
   /// Called after every sync run. Reload the UI ONLY if a pull actually
